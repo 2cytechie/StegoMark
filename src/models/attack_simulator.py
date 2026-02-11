@@ -81,7 +81,7 @@ class AttackSimulator(nn.Module):
         return torch.clamp(x - noise, 0, 1)
     
     def random_crop_resize(self, x):
-        """随机裁剪并resize回原尺寸"""
+        """随机裁剪并将右下角填充为0"""
         b, c, h, w = x.shape
         scale = random.uniform(*self.crop_scale_range)
         new_h, new_w = int(h * scale), int(w * scale)
@@ -90,9 +90,11 @@ class AttackSimulator(nn.Module):
         top = random.randint(0, h - new_h) if h > new_h else 0
         left = random.randint(0, w - new_w) if w > new_w else 0
         
-        # 裁剪并resize
+        # 裁剪并填充
         cropped = x[:, :, top:top+new_h, left:left+new_w]
-        return F.interpolate(cropped, size=(h, w), mode='bilinear', align_corners=False)
+        padded = torch.zeros_like(x)
+        padded[:, :, :new_h, :new_w] = cropped
+        return padded
     
     def random_rotate(self, x):
         """随机旋转"""

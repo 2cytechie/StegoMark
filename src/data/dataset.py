@@ -68,7 +68,7 @@ class WatermarkDataset(Dataset):
         
         return new_img
     
-    def _resize_watermark(self, img: Image.Image, size: int) -> Image.Image:
+    def _resize_image(self, img: Image.Image, size: int) -> Image.Image:
         """
         将水印resize到指定尺寸
         """
@@ -148,7 +148,12 @@ class WatermarkDataset(Dataset):
         """
         # 加载载体图像（保持原始尺寸）
         image_path = self.image_files[idx]
-        image = Image.open(image_path).convert('RGB')
+        image = Image.open(image_path)
+        # 如果是调色板模式，先转换为RGBA再转为RGB（避免警告）
+        if image.mode == 'P':
+            image = image.convert('RGBA').convert('RGB')
+        elif image.mode != 'RGB':
+            image = image.convert('RGB')
         target_w, target_h = image.size  # 获取目标尺寸
         
         # 数据增强（在PIL阶段进行）
@@ -157,9 +162,11 @@ class WatermarkDataset(Dataset):
         # 随机选择水印
         watermark_path = random.choice(self.watermark_files)
         watermark = Image.open(watermark_path)
-        
-        # 转换水印为RGB
-        if watermark.mode != 'RGB':
+
+        # 转换水印为RGB（如果是调色板模式，先转RGBA避免警告）
+        if watermark.mode == 'P':
+            watermark = watermark.convert('RGBA').convert('RGB')
+        elif watermark.mode != 'RGB':
             watermark = watermark.convert('RGB')
         
         # ========== 水印处理流程 ==========
@@ -167,8 +174,10 @@ class WatermarkDataset(Dataset):
         watermark = self._pad_to_square(watermark)
         
         # 步骤2: resize到指定尺寸
-        image = self._resize_watermark(image, self.image_size)
-        watermark = self._resize_watermark(watermark, self.watermark_size)
+        if(self.image_size is not None):
+            image = self._resize_image(image, self.image_size)
+        if(self.watermark_size is not None):
+            watermark = self._resize_image(watermark, self.watermark_size)
         
         # 步骤3: 转换为tensor
         image = self._image_transform(image)
@@ -244,7 +253,7 @@ def test_dataset():
     padded_wm.save('outputs/test_dateset_watermark_padded.png')
     
     # 步骤2: resize到64x64
-    resized_wm = dataset._resize_watermark(padded_wm, 64)
+    resized_wm = dataset._resize_image(padded_wm, 64)
     print(f"resize后尺寸: {resized_wm.size}")
     resized_wm.save('outputs/test_dateset_watermark_resized.png')
 

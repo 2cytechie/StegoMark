@@ -18,7 +18,7 @@ class Config:
     num_workers: int = 4  # 数据加载器线程数
 
     # demo参数
-    demo_model_path: str = "checkpoints/epoch_20.pth"
+    demo_model_path: str = "checkpoints/epoch_60.pth"
     
     # 输出路径
     checkpoint_dir: str = "checkpoints"
@@ -26,7 +26,7 @@ class Config:
     save_interval: int = 10         # 检查点保存间隔
     
     # 继续训练配置
-    resume_training: bool = False  # 是否开启继续训练
+    resume_training: bool = True  # 是否开启继续训练
     resume_checkpoint: str = "checkpoints/latest.pth"  # 继续训练的检查点文件路径
     
     # 设备
@@ -38,8 +38,8 @@ class Config:
     overlap: int = 0            # 分块重叠区域
     
     # 训练参数
-    batch_size: int = 4
-    num_epochs: int = 50
+    batch_size: int = 3
+    num_epochs: int = 100
     learning_rate: float = 1e-4
     weight_decay: float = 1e-5
     hidden_dim: int = 128           # 隐藏层维度
@@ -60,7 +60,7 @@ class Config:
     dwt_level: int = 1              # 分解层数
     
     # 攻击模拟参数
-    attack_prob: float = 0.3        # 攻击概率
+    attack_prob: float = 0.5        # 攻击概率
     
     # 评估指标阈值
     psnr_threshold: float = 35.0

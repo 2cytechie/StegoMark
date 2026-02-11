@@ -273,7 +273,7 @@ def main():
     test_dataset = WatermarkDataset(
         image_dir=config.test_image_dir,
         watermark_dir=config.test_watermark_dir,
-        image_size=config.image_size,
+        image_size=None,
         watermark_size=config.watermark_size
     )
 

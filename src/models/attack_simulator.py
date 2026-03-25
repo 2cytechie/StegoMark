@@ -3,6 +3,214 @@ import torch.nn as nn
 import torch.nn.functional as F
 import random
 import torchvision.transforms.functional as TF
+import numpy as np
+
+
+class STEFunction(torch.autograd.Function):
+    """Straight-Through Estimator for rounding."""
+    @staticmethod
+    def forward(ctx, input):
+        return torch.round(input)
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        return grad_output
+
+
+def ste_round(x):
+    return STEFunction.apply(x)
+
+
+class RGB2YCbCr(nn.Module):
+    """RGB to YCbCr color space conversion."""
+    def __init__(self):
+        super(RGB2YCbCr, self).__init__()
+        matrix = torch.tensor([
+            [0.299, 0.587, 0.114],
+            [-0.168736, -0.331264, 0.5],
+            [0.5, -0.418688, -0.081312]
+        ])
+        self.register_buffer('matrix', matrix)
+        self.register_buffer('shift', torch.tensor([0., 128., 128.]))
+
+    def forward(self, x):
+        # x: (B, 3, H, W) in [0, 1]
+        x = x * 255.0
+        x = x.permute(0, 2, 3, 1)
+        x = torch.matmul(x, self.matrix.t()) + self.shift
+        x = x.permute(0, 3, 1, 2)
+        return x
+
+
+class YCbCr2RGB(nn.Module):
+    """YCbCr to RGB color space conversion."""
+    def __init__(self):
+        super(YCbCr2RGB, self). __init__()
+        matrix = torch.tensor([
+            [1.0, 0.0, 1.402],
+            [1.0, -0.344136, -0.714136],
+            [1.0, 1.772, 0.0]
+        ])
+        self.register_buffer('matrix', matrix)
+        self.register_buffer('shift', torch.tensor([0., 128., 128.]))
+
+    def forward(self, x):
+        # x: (B, 3, H, W)
+        x = x.permute(0, 2, 3, 1) - self.shift
+        x = torch.matmul(x, self.matrix.t())
+        x = x.permute(0, 3, 1, 2)
+        return torch.clamp(x / 255.0, 0, 1)
+
+
+class DCT8x8(nn.Module):
+    """Differentiable Discrete Cosine Transform (DCT) on 8x8 blocks."""
+    def __init__(self):
+        super(DCT8x8, self).__init__()
+        tensor = torch.zeros((8, 8))
+        for i in range(8):
+            for j in range(8):
+                if i == 0:
+                    tensor[i, j] = 1.0 / np.sqrt(8)
+                else:
+                    tensor[i, j] = np.sqrt(2.0 / 8.0) * np.cos((2 * j + 1) * i * np.pi / 16.0)
+        self.register_buffer('tensor', tensor)
+
+    def forward(self, x):
+        # x: (B, C, H, W)
+        b, c, h, w = x.shape
+        x = x - 128.0
+        
+        # Split into 8x8 blocks
+        x = x.view(b, c, h // 8, 8, w // 8, 8)
+        x = x.permute(0, 1, 2, 4, 3, 5) # (B, C, H//8, W//8, 8, 8)
+        
+        # Apply DCT: T * x * T^T
+        result = torch.matmul(self.tensor, x)
+        result = torch.matmul(result, self.tensor.t())
+        
+        return result
+
+
+class IDCT8x8(nn.Module):
+    """Differentiable Inverse Discrete Cosine Transform (IDCT) on 8x8 blocks."""
+    def __init__(self):
+        super(IDCT8x8, self).__init__()
+        tensor = torch.zeros((8, 8))
+        for i in range(8):
+            for j in range(8):
+                if i == 0:
+                    tensor[i, j] = 1.0 / np.sqrt(8)
+                else:
+                    tensor[i, j] = np.sqrt(2.0 / 8.0) * np.cos((2 * j + 1) * i * np.pi / 16.0)
+        self.register_buffer('tensor', tensor)
+
+    def forward(self, x):
+        # x: (B, C, H//8, W//8, 8, 8)
+        b, c, h_blocks, w_blocks, _, _ = x.shape
+        
+        # Apply IDCT: T^T * x * T
+        result = torch.matmul(self.tensor.t(), x)
+        result = torch.matmul(result, self.tensor)
+        
+        # Merge blocks
+        result = result.permute(0, 1, 2, 4, 3, 5) # (B, C, H//8, 8, W//8, 8)
+        result = result.contiguous().view(b, c, h_blocks * 8, w_blocks * 8)
+        
+        return result + 128.0
+
+
+class DiffJPEG(nn.Module):
+    """Differentiable JPEG simulator."""
+    def __init__(self, quality=80):
+        super(DiffJPEG, self).__init__()
+        self.quality = quality
+        self.rgb2ycbcr = RGB2YCbCr()
+        self.ycbcr2rgb = YCbCr2RGB()
+        self.dct = DCT8x8()
+        self.idct = IDCT8x8()
+        
+        # Standard JPEG quantization tables
+        y_table = torch.tensor([
+            [16, 11, 10, 16, 24, 40, 51, 61],
+            [12, 12, 14, 19, 26, 58, 60, 55],
+            [14, 13, 16, 24, 40, 57, 69, 56],
+            [14, 17, 22, 29, 51, 87, 80, 62],
+            [18, 22, 37, 56, 68, 109, 103, 77],
+            [24, 35, 55, 64, 81, 104, 113, 92],
+            [49, 64, 78, 87, 103, 121, 120, 101],
+            [72, 92, 95, 98, 112, 100, 103, 99]
+        ], dtype=torch.float32)
+        
+        c_table = torch.tensor([
+            [17, 18, 24, 47, 99, 99, 99, 99],
+            [18, 21, 26, 66, 99, 99, 99, 99],
+            [24, 26, 56, 99, 99, 99, 99, 99],
+            [47, 66, 99, 99, 99, 99, 99, 99],
+            [99, 99, 99, 99, 99, 99, 99, 99],
+            [99, 99, 99, 99, 99, 99, 99, 99],
+            [99, 99, 99, 99, 99, 99, 99, 99],
+            [99, 99, 99, 99, 99, 99, 99, 99]
+        ], dtype=torch.float32)
+        
+        self.register_buffer('y_table', y_table)
+        self.register_buffer('c_table', c_table)
+
+    def get_q_matrix(self, quality):
+        if quality < 50:
+            scale = 5000 / quality
+        else:
+            scale = 200 - 2 * quality
+        
+        y_q = torch.clamp(torch.floor((self.y_table * scale + 50) / 100), min=1)
+        c_q = torch.clamp(torch.floor((self.c_table * scale + 50) / 100), min=1)
+        return y_q, c_q
+
+    def forward(self, x, quality=None):
+        if quality is None:
+            quality = self.quality
+            
+        b, c, h, w = x.shape
+        
+        # 1. Pad to multiple of 8
+        pad_h = (8 - h % 8) % 8
+        pad_w = (8 - w % 8) % 8
+        if pad_h > 0 or pad_w > 0:
+            x = F.pad(x, (0, pad_w, 0, pad_h), mode='replicate')
+        
+        # 2. RGB to YCbCr
+        x_ycbcr = self.rgb2ycbcr(x)
+        
+        # 3. DCT
+        x_dct = self.dct(x_ycbcr) # (B, 3, H//8, W//8, 8, 8)
+        
+        # 4. Quantization
+        y_q, c_q = self.get_q_matrix(quality)
+        
+        # Apply quantization to Y channel and CbCr channels
+        x_dct_y = x_dct[:, 0:1, ...] / y_q
+        x_dct_c = x_dct[:, 1:3, ...] / c_q
+        
+        # Differentiable rounding
+        x_dct_y = ste_round(x_dct_y)
+        x_dct_c = ste_round(x_dct_c)
+        
+        # 5. Dequantization
+        x_dct_y = x_dct_y * y_q
+        x_dct_c = x_dct_c * c_q
+        
+        x_dct_quant = torch.cat([x_dct_y, x_dct_c], dim=1)
+        
+        # 6. IDCT
+        x_ycbcr_rec = self.idct(x_dct_quant)
+        
+        # 7. YCbCr to RGB
+        x_rec = self.ycbcr2rgb(x_ycbcr_rec)
+        
+        # 8. Crop back to original size
+        if pad_h > 0 or pad_w > 0:
+            x_rec = x_rec[:, :, :h, :w]
+            
+        return x_rec
 
 
 class AttackSimulator(nn.Module):
@@ -28,8 +236,9 @@ class AttackSimulator(nn.Module):
         self.rotate_angle_range = rotate_angle_range
         self.brightness_range = brightness_range
         self.contrast_range = contrast_range
+        self.diff_jpeg = DiffJPEG()
     
-    def forward(self, x):
+    def forward(self, x, combined=False):
         """
         输入: 图像 (B, C, H, W)
         输出: 攻击后的图像 (B, C, H, W)
@@ -38,7 +247,12 @@ class AttackSimulator(nn.Module):
         if not self.training or random.random() > self.prob:
             return x
         
-        # 随机选择攻击类型
+        if combined:
+            # 随机应用 2-3 种攻击
+            num_attacks = random.randint(2, 3)
+            return self.combined_attack(x, num_attacks=num_attacks)
+        
+        # 随机选择单一攻击类型
         attack_types = ['blur', 'noise', 'jpeg', 'crop', 'rotate', 'color', 'dropout']
         attack_type = random.choice(attack_types)
         
@@ -75,15 +289,16 @@ class AttackSimulator(nn.Module):
         """JPEG压缩模拟"""
         # 模拟JPEG压缩：降低质量并添加量化噪声
         quality = random.randint(*self.jpeg_quality_range)
-        # 简单的质量降低模拟
-        quantized = torch.round(x * quality) / quality
-        noise = (x - quantized) * 0.5
-        return torch.clamp(x - noise, 0, 1)
+        return self.diff_jpeg(x, quality=quality)
     
     def random_crop_resize(self, x):
         """随机裁剪并将右下角填充为0"""
-        b, c, h, w = x.shape
         scale = random.uniform(*self.crop_scale_range)
+        return self.random_crop_resize_custom(x, scale)
+    
+    def random_crop_resize_custom(self, x, scale):
+        """指定比例裁剪并将右下角填充为0"""
+        b, c, h, w = x.shape
         new_h, new_w = int(h * scale), int(w * scale)
         
         # 随机裁剪位置

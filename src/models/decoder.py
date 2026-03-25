@@ -5,6 +5,58 @@ from ..config import config
 from ..dwt import DWT2D, IDWT2D
 
 
+class SpatialTransformer(nn.Module):
+    """
+    空间变换网络 (STN) 模块，用于纠正旋转、缩放和平移等几何畸变
+    """
+    def __init__(self, in_channels=3, hidden_dim=64):
+        super(SpatialTransformer, self).__init__()
+        
+        # 定位网络 (Localization network)
+        # 负责预测仿射变换矩阵的 6 个参数
+        self.localization = nn.Sequential(
+            nn.Conv2d(in_channels, 32, kernel_size=7, stride=2, padding=3),
+            nn.BatchNorm2d(32),
+            nn.ReLU(True),
+            nn.MaxPool2d(2, stride=2),
+            
+            nn.Conv2d(32, 64, kernel_size=5, stride=1, padding=2),
+            nn.BatchNorm2d(64),
+            nn.ReLU(True),
+            nn.MaxPool2d(2, stride=2),
+            
+            nn.Conv2d(64, 128, kernel_size=3, stride=1, padding=1),
+            nn.BatchNorm2d(128),
+            nn.ReLU(True),
+            nn.AdaptiveAvgPool2d((4, 4)),
+            nn.Flatten()
+        )
+
+        # 回归头 (Regression head)
+        self.fc_loc = nn.Sequential(
+            nn.Linear(128 * 4 * 4, 256),
+            nn.ReLU(True),
+            nn.Dropout(0.2),
+            nn.Linear(256, 6) # 2x3 仿射变换矩阵
+        )
+
+        # 初始化回归头，使其默认输出恒等变换
+        # 仿射矩阵 [1, 0, 0]
+        #          [0, 1, 0]
+        self.fc_loc[-1].weight.data.zero_()
+        self.fc_loc[-1].bias.data.copy_(torch.tensor([1, 0, 0, 0, 1, 0], dtype=torch.float))
+
+    def forward(self, x):
+        xs = self.localization(x)
+        theta = self.fc_loc(xs)
+        theta = theta.view(-1, 2, 3)
+
+        grid = F.affine_grid(theta, x.size(), align_corners=False)
+        x_rectified = F.grid_sample(x, grid, align_corners=False)
+
+        return x_rectified, theta
+
+
 class ConvBlock(nn.Module):
     """卷积块"""
     
@@ -46,6 +98,7 @@ class WatermarkDecoder(nn.Module):
         watermark_channels: int = 3,
         hidden_dim: int = 64,
         wavelet: str = 'haar',
+        levels: int = 2,  # 默认2级
         block_size: int = config.watermark_size,
         overlap: int = config.overlap  # 重叠区域大小
     ):
@@ -54,16 +107,18 @@ class WatermarkDecoder(nn.Module):
         self.image_channels = image_channels
         self.watermark_channels = watermark_channels
         self.hidden_dim = hidden_dim
+        self.levels = levels
         self.block_size = block_size
         self.overlap = overlap
         
         # DWT变换
-        self.dwt = DWT2D(wavelet)
-        self.idwt = IDWT2D(wavelet)
+        self.dwt = DWT2D(wavelet, levels)
+        self.idwt = IDWT2D(wavelet, levels)
         
-        # 频域特征提取网络
+        # 频域特征提取网络 - 输入通道数为 image_channels * (3 * levels + 1)
+        freq_in_channels = image_channels * (3 * levels + 1)
         self.freq_encoder = nn.Sequential(
-            ConvBlock(image_channels * 4, hidden_dim),
+            ConvBlock(freq_in_channels, hidden_dim),
             ConvBlock(hidden_dim, hidden_dim),
             AttentionBlock(hidden_dim),
         )
@@ -203,18 +258,35 @@ class WatermarkDecoder(nn.Module):
     
     def extract_watermark_from_block(self, block):
         """
-        从单个块中提取水印
+        从单个块中提取水印 (多级频域特征)
         
         输入: block (B, C, 64, 64)
         输出: watermark (B, 3, 64, 64), confidence (B, 1)
         """
         b, c, h, w = block.shape
         
-        # === 分支1: 频域特征提取 ===
-        ll, lh, hl, hh = self.dwt.decompose(block)
+        # === 分支1: 频域特征提取 (多级) ===
+        coeffs_list = self.dwt(block)
+        # coeffs_list: [LL_n, (LH_n, HL_n, HH_n), ..., (LH_1, HL_1, HH_1)]
         
-        # 合并频域子带
-        freq_input = torch.cat([ll, lh, hl, hh], dim=1)
+        # 提取目标尺寸 (最后一级详情的大小，通常是 H/2, W/2)
+        target_size = coeffs_list[-1][0].shape[-2:]
+        
+        # 将所有频域子带缩放到相同大小并拼接
+        all_coeffs = []
+        
+        # LL子带
+        ll_n = coeffs_list[0]
+        all_coeffs.append(F.interpolate(ll_n, size=target_size, mode='bilinear', align_corners=False))
+        
+        # 详情子带
+        for lh, hl, hh in coeffs_list[1:]:
+            all_coeffs.append(F.interpolate(lh, size=target_size, mode='bilinear', align_corners=False))
+            all_coeffs.append(F.interpolate(hl, size=target_size, mode='bilinear', align_corners=False))
+            all_coeffs.append(F.interpolate(hh, size=target_size, mode='bilinear', align_corners=False))
+        
+        # 合并所有子带特征
+        freq_input = torch.cat(all_coeffs, dim=1)
         freq_feat = self.freq_encoder(freq_input)
         
         # 上采样到原始尺寸
@@ -235,54 +307,47 @@ class WatermarkDecoder(nn.Module):
         
         return extracted_watermark, confidence
     
+    def merge_patches_to_64x64(self, tiled_watermark):
+        """
+        将全图尺寸的平铺水印 (H, W) 压缩回单个 64x64 水印。
+        采用“逆平铺”策略：对所有 64x64 区域进行平均。
+        """
+        b, c, h, w = tiled_watermark.shape
+        size = self.block_size
+        
+        # 如果图像小于 64x64，直接插值
+        if h < size or w < size:
+            return F.interpolate(tiled_watermark, size=(size, size), mode='bilinear', align_corners=False)
+            
+        # 使用 unfold 将大图切分为 64x64 的 Patch (不重叠)
+        # tiled_watermark: (B, C, H, W)
+        patches = tiled_watermark.unfold(2, size, size).unfold(3, size, size)
+        # patches: (B, C, n_h, n_w, 64, 64)
+        
+        # 对所有 Patch 取平均值 (B, C, 64, 64)
+        final_wm = patches.mean(dim=(2, 3))
+        
+        return final_wm
+
     def forward(self, watermarked_image, return_all_blocks=False):
         """
-        前向传播 - 分块处理版本
+        前向传播 - 全图连续提取版本 (解决边缘突变并增强鲁棒性)
         
         输入:
             watermarked_image: 含水印图像 (B, 3, H, W)
-            return_all_blocks: 是否返回所有块的水印（用于训练）
+            return_all_blocks: (已弃用，仅为兼容)
         输出:
-            extracted_watermark: 提取的水印 (B, 3, 64, 64) 或所有块的水印列表
-            confidence: 置信度分数 (B, 1) 或所有块的置信度列表
+            extracted_watermark: 提取出的 64x64 水印 (B, 3, 64, 64)
+            confidence: 平均置信度分数 (B, 1)
         """
-        # 步骤1: 将含水印图片分块（64x64）处理 - 使用与编码器相同的重叠分块策略
-        blocks, block_positions, original_size = self.extract_blocks(watermarked_image, self.block_size, self.overlap)
+        # 步骤1: 对全图进行连续解码提取
+        # extract_watermark_from_block 本身是全卷积的，支持任意尺寸
+        tiled_watermark, confidence = self.extract_watermark_from_block(watermarked_image)
         
-        # 步骤2: 从每个块中提取水印
-        extracted_watermarks = []
-        confidences = []
+        # 步骤2: 执行“逆平铺”融合，从全图中融合出最终的 64x64 水印
+        extracted_watermark = self.merge_patches_to_64x64(tiled_watermark)
         
-        for block in blocks:
-            wm, conf = self.extract_watermark_from_block(block)
-            extracted_watermarks.append(wm)
-            confidences.append(conf)
-        
-        if return_all_blocks:
-            # 返回所有块的水印（用于训练时计算损失）
-            # 堆叠成 (B, num_blocks, 3, 64, 64)
-            all_watermarks = torch.stack(extracted_watermarks, dim=1)
-            all_confidences = torch.stack(confidences, dim=1)
-            return all_watermarks, all_confidences, block_positions
-        else:
-            # 推理时：选择置信度最高的水印
-            confidences_tensor = torch.stack(confidences, dim=1)  # (B, num_blocks, 1)
-            best_idx = torch.argmax(confidences_tensor, dim=1)  # (B, 1)
-            
-            # 提取最佳水印
-            batch_size = watermarked_image.size(0)
-            best_watermarks = []
-            best_confidences = []
-            
-            for b in range(batch_size):
-                idx = best_idx[b, 0]
-                best_watermarks.append(extracted_watermarks[idx][b])
-                best_confidences.append(confidences[idx][b])
-            
-            extracted_watermark = torch.stack(best_watermarks, dim=0)
-            confidence = torch.stack(best_confidences, dim=0)
-            
-            return extracted_watermark, confidence
+        return extracted_watermark, confidence
 
 
 class MultiScaleDecoder(nn.Module):
@@ -293,6 +358,7 @@ class MultiScaleDecoder(nn.Module):
         image_channels: int = 3,
         watermark_channels: int = 3,
         hidden_dim: int = 64,
+        levels: int = 1,
         num_scales: int = 3,
         block_size: int = 64,
         overlap: int = 8
@@ -303,7 +369,7 @@ class MultiScaleDecoder(nn.Module):
         
         # 创建多个尺度的解码器
         self.decoders = nn.ModuleList([
-            WatermarkDecoder(image_channels, watermark_channels, hidden_dim, block_size=block_size, overlap=overlap)
+            WatermarkDecoder(image_channels, watermark_channels, hidden_dim, levels=levels, block_size=block_size, overlap=overlap)
             for _ in range(num_scales)
         ])
         
@@ -338,16 +404,13 @@ class MultiScaleDecoder(nn.Module):
                 scaled_image = watermarked_image
             
             # 提取水印
-            if return_all_blocks:
-                wm, conf, _ = decoder(scaled_image, return_all_blocks=True)
-            else:
-                wm, conf = decoder(scaled_image, return_all_blocks=False)
+            wm, conf = decoder(scaled_image)
             
             extracted_watermarks.append(wm)
             confidences.append(conf)
         
         if return_all_blocks:
-            # 返回所有尺度和所有块的水印
+            # 为了兼容性返回列表
             return extracted_watermarks, confidences
         else:
             # 加权融合
@@ -361,50 +424,29 @@ class MultiScaleDecoder(nn.Module):
 
 
 def test_decoder():
-    """测试解码器（分块处理版本）"""
-    from PIL import Image
-    import torchvision.transforms.functional as TF
-    import os
-    
+    """测试解码器 (全图平铺版本)"""
     decoder = WatermarkDecoder(block_size=config.watermark_size, overlap=config.overlap)
     decoder.eval()
     
     # 测试数据
-    test_image_path = 'outputs/test_encoder.png'
-    
-    image = Image.open(test_image_path).convert("RGB")
-    image = TF.to_tensor(image).unsqueeze(0)
+    image = torch.randn(2, 3, 256, 256)
     
     print(f"输入图像形状: {image.shape}")
     
-    # 测试分块
-    blocks, positions, orig_size = decoder.extract_blocks(image, block_size=config.watermark_size, overlap=config.overlap)
-    print(f"图像被分成 {len(blocks)} 个块")
-    print(f"块大小: {blocks[0].shape}")
-    print(f"原始图像尺寸: {orig_size}")
-    
     # 前向传播 - 推理模式
     with torch.no_grad():
-        extracted_wm, confidence = decoder(image, return_all_blocks=False)
+        extracted_wm, confidence = decoder(image)
     
     print(f"\n推理模式:")
     print(f"提取水印形状: {extracted_wm.shape}")  # 应该是 (B, 3, 64, 64)
-    print(f"置信度形状: {confidence.shape}")
-    print(f"置信度: {confidence[0].item():.4f}")
+    print(f"平均置信度: {confidence.mean().item():.4f}")
     
-    # 前向传播 - 训练模式（返回所有块）
-    with torch.no_grad():
-        all_wms, all_confs, _ = decoder(image, return_all_blocks=True)
-    
-    print(f"\n训练模式:")
-    print(f"所有水印形状: {all_wms.shape}")  # 应该是 (B, num_blocks, 3, 64, 64)
-    print(f"所有置信度形状: {all_confs.shape}")
-    
-    # 保存提取的水印
-    os.makedirs('outputs', exist_ok=True)
-    extracted_wm_pil = TF.to_pil_image(extracted_wm[0])
-    extracted_wm_pil.save("outputs/test_decoder_extracted.png")
-    print(f"\n保存提取的水印: outputs/test_decoder_extracted.png")
+    # 验证逆平铺逻辑
+    tiled_wm = torch.randn(2, 3, 256, 256)
+    merged_wm = decoder.merge_patches_to_64x64(tiled_wm)
+    print(f"\n逆平铺验证:")
+    print(f"平铺水印形状: {tiled_wm.shape}")
+    print(f"融合后水印形状: {merged_wm.shape}")
 
 
 if __name__ == "__main__":

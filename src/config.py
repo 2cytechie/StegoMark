@@ -18,15 +18,15 @@ class Config:
     num_workers: int = 4  # 数据加载器线程数
 
     # demo参数
-    demo_model_path: str = "checkpoints/epoch_60.pth"
+    demo_model_path: str = "checkpoints/latest.pth"
     
     # 输出路径
     checkpoint_dir: str = "checkpoints"
     output_dir: str = "outputs"
-    save_interval: int = 10         # 检查点保存间隔
+    save_interval: int = 5         # 检查点保存间隔
     
     # 继续训练配置
-    resume_training: bool = True  # 是否开启继续训练
+    resume_training: bool = False  # 是否开启继续训练
     resume_checkpoint: str = "checkpoints/latest.pth"  # 继续训练的检查点文件路径
     
     # 设备
@@ -38,8 +38,8 @@ class Config:
     overlap: int = 0            # 分块重叠区域
     
     # 训练参数
-    batch_size: int = 3
-    num_epochs: int = 100
+    batch_size: int = 4
+    num_epochs: int = 20
     learning_rate: float = 1e-4
     weight_decay: float = 1e-5
     hidden_dim: int = 128           # 隐藏层维度
@@ -54,6 +54,8 @@ class Config:
     lambda_sync: float = 0.5        # 同步损失权重
     lambda_confidence: float = 0.3  # 置信度损失权重
     lambda_perceptual: float = 0.1  # 感知损失权重
+    lambda_stn: float = 0.01        # STN 对齐损失权重
+    lambda_ecc: float = 0.5         # ECC 引导损失权重
     
     # DWT参数
     dwt_wavelet: str = "haar"       # 小波基

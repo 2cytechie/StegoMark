@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.models import WatermarkNet
 from src.utils import calculate_psnr, calculate_ssim, calculate_nc, calculate_ber
-from src.data.transforms import ResizeAndTile
+from src.data.transforms import ResizeAndTile, ResizeMultipleOf
 
 
 class WatermarkExtractor:
@@ -45,25 +45,33 @@ class WatermarkExtractor:
         else:
             model = WatermarkNet()
         
-        model.load_state_dict(checkpoint['model_state_dict'])
+        model.load_state_dict(checkpoint['model_state_dict'], strict=False)
         model = model.to(self.device)
         
         return model
     
-    def preprocess_image(self, image_path, size=64):
+    def preprocess_image(self, image_path, is_watermark=False):
         """预处理图像"""
         # 加载图像
         image = Image.open(image_path).convert('RGB')
         
         # 变换
-        transform = transforms.Compose([
-            transforms.ToTensor(),
-            ResizeAndTile(size),
-        ])
+        if is_watermark:
+            # 水印图片：Resize并平铺填充到 64x64
+            transform = transforms.Compose([
+                transforms.ToTensor(),
+                ResizeAndTile(64),
+            ])
+        else:
+            # 载体图片：Resize到 64 的倍数以适配 DWT
+            transform = transforms.Compose([
+                transforms.ToTensor(),
+                ResizeMultipleOf(64),
+            ])
         
         return transform(image).unsqueeze(0)
     
-    def postprocess_watermark(self, watermark_tensor):
+    def postprocess_watermark(self, watermark_tensor, binarize=False):
         """后处理提取的水印"""
         # 移除batch维度并转为numpy
         watermark = watermark_tensor.squeeze(0).cpu().numpy()
@@ -71,12 +79,16 @@ class WatermarkExtractor:
         # 转置为 (H, W, C)
         watermark = np.transpose(watermark, (1, 2, 0))
         
+        # 提取时是否进行二值化
+        if binarize:
+            watermark = (watermark > 0.5).astype(np.float32)
+        
         # 缩放到 [0, 255]
         watermark = (watermark * 255).astype(np.uint8)
         
         return watermark
     
-    def extract(self, image_path, output_path=None, return_confidence=False):
+    def extract(self, image_path, output_path=None, return_confidence=False, binarize=False):
         """
         从图像中提取水印
         
@@ -84,20 +96,21 @@ class WatermarkExtractor:
             image_path: 含水印图像路径
             output_path: 输出水印图像路径（可选）
             return_confidence: 是否返回置信度
+            binarize: 是否二值化输出
         
         返回:
             watermark: 提取的水印图像 (PIL.Image)
             confidence: 置信度（如果return_confidence为True）
         """
         # 预处理
-        image_tensor = self.preprocess_image(image_path).to(self.device)
+        image_tensor = self.preprocess_image(image_path, is_watermark=False).to(self.device)
         
         # 提取水印
         with torch.no_grad():
             extracted_wm, confidence = self.model.decode(image_tensor)
         
         # 后处理
-        watermark_array = self.postprocess_watermark(extracted_wm)
+        watermark_array = self.postprocess_watermark(extracted_wm, binarize=binarize)
         watermark_image = Image.fromarray(watermark_array)
         
         # 保存
@@ -123,15 +136,15 @@ class WatermarkExtractor:
             watermarked_image: 含水印图像 (PIL.Image)
         """
         # 预处理
-        image_tensor = self.preprocess_image(image_path).to(self.device)
-        watermark_tensor = self.preprocess_image(watermark_path).to(self.device)
+        image_tensor = self.preprocess_image(image_path, is_watermark=False).to(self.device)
+        watermark_tensor = self.preprocess_image(watermark_path, is_watermark=True).to(self.device)
         
         # 嵌入水印
         with torch.no_grad():
             watermarked = self.model.encode(image_tensor, watermark_tensor)
         
-        # 后处理
-        watermarked_array = self.postprocess_watermark(watermarked)
+        # 后处理 (注意：含水印图像不应该被二值化)
+        watermarked_array = self.postprocess_watermark(watermarked, binarize=False)
         watermarked_image = Image.fromarray(watermarked_array)
         
         # 保存
@@ -178,6 +191,7 @@ def main():
     parser.add_argument('--watermark', type=str, help='水印图像路径（embed模式必需）')
     parser.add_argument('--output', type=str, help='输出图像路径')
     parser.add_argument('--device', type=str, default='cuda', help='设备: cuda 或 cpu')
+    parser.add_argument('--binarize', action='store_true', help='是否对提取出的水印进行二值化处理')
     
     args = parser.parse_args()
     
@@ -192,7 +206,7 @@ def main():
         print(f"水印嵌入完成")
         
     elif args.mode == 'extract':
-        result = extractor.extract(args.image, args.output, return_confidence=True)
+        result = extractor.extract(args.image, args.output, return_confidence=True, binarize=args.binarize)
         if isinstance(result, tuple):
             watermark, confidence = result
             print(f"水印提取完成，置信度: {confidence:.4f}")

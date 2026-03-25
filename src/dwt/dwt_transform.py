@@ -6,11 +6,12 @@ import numpy as np
 
 
 class DWT2D(nn.Module):
-    """2D离散小波变换层"""
+    """2D离散小波变换层，支持多级分解"""
     
-    def __init__(self, wavelet='haar'):
+    def __init__(self, wavelet='haar', levels=1):
         super(DWT2D, self).__init__()
         self.wavelet = wavelet
+        self.levels = levels
         
         # 获取小波滤波器系数
         w = pywt.Wavelet(wavelet)
@@ -32,81 +33,81 @@ class DWT2D(nn.Module):
         filter_2d = torch.outer(row_filter, col_filter)
         return filter_2d.unsqueeze(0).unsqueeze(0)  # (1, 1, H, W)
     
-    def forward(self, x):
-        """
-        输入: (B, C, H, W)
-        输出: (B, C*4, H/2, W/2) - 按通道拼接的四个子带
-        """
+    def _single_level_dwt(self, x):
+        """单层DWT分解 - 使用Haar小波的精确实现以确保极小误差"""
         b, c, h, w = x.shape
         
         # 确保尺寸是偶数
-        pad_h = (2 - h % 2) % 2
-        pad_w = (2 - w % 2) % 2
-        if pad_h > 0 or pad_w > 0:
-            x = F.pad(x, (0, pad_w, 0, pad_h))
+        if h % 2 != 0 or w % 2 != 0:
+            x = F.pad(x, (0, w % 2, 0, h % 2), mode='reflect')
         
-        # 获取滤波器尺寸
-        filter_size = self.ll_filter.shape[-1]
-        pad = filter_size // 2
-        
-        # 对每个通道分别进行DWT
-        ll_list, lh_list, hl_list, hh_list = [], [], [], []
-        
-        for i in range(c):
-            channel = x[:, i:i+1, :, :]  # (B, 1, H, W)
+        if self.wavelet == 'haar':
+            x00 = x[:, :, 0::2, 0::2]
+            x01 = x[:, :, 0::2, 1::2]
+            x10 = x[:, :, 1::2, 0::2]
+            x11 = x[:, :, 1::2, 1::2]
             
-            # 应用滤波器（手动padding）
-            channel_padded = F.pad(channel, (pad, pad, pad, pad), mode='reflect')
+            ll = (x00 + x01 + x10 + x11) / 2.0
+            lh = (x00 - x01 + x10 - x11) / 2.0
+            hl = (x00 + x01 - x10 - x11) / 2.0
+            hh = (x00 - x01 - x10 + x11) / 2.0
+            return ll, lh, hl, hh
+        else:
+            # 对于非Haar小波，使用滤波器
+            filter_size = self.ll_filter.shape[-1]
+            pad = filter_size // 2
             
-            ll = F.conv2d(channel_padded, self.ll_filter, stride=2)
-            lh = F.conv2d(channel_padded, self.lh_filter, stride=2)
-            hl = F.conv2d(channel_padded, self.hl_filter, stride=2)
-            hh = F.conv2d(channel_padded, self.hh_filter, stride=2)
+            ll_f = self.ll_filter.repeat(c, 1, 1, 1)
+            lh_f = self.lh_filter.repeat(c, 1, 1, 1)
+            hl_f = self.hl_filter.repeat(c, 1, 1, 1)
+            hh_f = self.hh_filter.repeat(c, 1, 1, 1)
             
-            ll_list.append(ll)
-            lh_list.append(lh)
-            hl_list.append(hl)
-            hh_list.append(hh)
+            x_padded = F.pad(x, (pad, pad-1 if filter_size%2==0 else pad, 
+                                 pad, pad-1 if filter_size%2==0 else pad), mode='reflect')
+            
+            ll = F.conv2d(x_padded, ll_f, stride=2, groups=c)
+            lh = F.conv2d(x_padded, lh_f, stride=2, groups=c)
+            hl = F.conv2d(x_padded, hl_f, stride=2, groups=c)
+            hh = F.conv2d(x_padded, hh_f, stride=2, groups=c)
+            return ll, lh, hl, hh
+
+    def forward(self, x):
+        """
+        输入: (B, C, H, W)
+        输出: 包含各级系数的列表 [LL_n, (LH_n, HL_n, HH_n), ..., (LH_1, HL_1, HH_1)]
+        """
+        coeffs = []
+        last_ll = x
         
-        # 拼接结果
-        ll = torch.cat(ll_list, dim=1)  # (B, C, H/2, W/2)
-        lh = torch.cat(lh_list, dim=1)
-        hl = torch.cat(hl_list, dim=1)
-        hh = torch.cat(hh_list, dim=1)
-        
-        # 按通道拼接四个子带
-        output = torch.cat([ll, lh, hl, hh], dim=1)  # (B, C*4, H/2, W/2)
-        
-        return output
-    
+        for i in range(self.levels):
+            ll, lh, hl, hh = self._single_level_dwt(last_ll)
+            coeffs.append((lh, hl, hh))
+            last_ll = ll
+            
+        # 将最后一级的LL放到列表最前面
+        result = [last_ll] + coeffs[::-1]
+        return result
+
     def decompose(self, x):
-        """
-        分解为四个子带
-        返回: ll, lh, hl, hh 每个都是 (B, C, H/2, W/2)
-        """
-        b, c, h, w = x.shape
-        dwt_output = self.forward(x)  # (B, C*4, H/2, W/2)
-        
-        c_out = c
-        ll = dwt_output[:, 0:c_out, :, :]
-        lh = dwt_output[:, c_out:2*c_out, :, :]
-        hl = dwt_output[:, 2*c_out:3*c_out, :, :]
-        hh = dwt_output[:, 3*c_out:4*c_out, :, :]
-        
-        return ll, lh, hl, hh
+        """兼容性方法：分解并平坦化输出"""
+        coeffs_list = self.forward(x)
+        # 这种方式返回的是一个嵌套结构，对于多级来说比较复杂
+        # 为了配合后续Encoder，我们可能需要一种固定的拼接方式或者直接返回列表
+        return coeffs_list
 
 
 class IDWT2D(nn.Module):
-    """2D逆离散小波变换层"""
+    """2D逆离散小波变换层，支持多级重构"""
     
-    def __init__(self, wavelet='haar'):
+    def __init__(self, wavelet='haar', levels=1):
         super(IDWT2D, self).__init__()
         self.wavelet = wavelet
+        self.levels = levels
         
         # 获取小波滤波器系数
         w = pywt.Wavelet(wavelet)
         
-        # 重构滤波器
+        # 重构滤波器 (注意：PyTorch conv_transpose2d 使用的是 rec 滤波器)
         rec_lo = torch.tensor(w.rec_lo, dtype=torch.float32)
         rec_hi = torch.tensor(w.rec_hi, dtype=torch.float32)
         
@@ -121,72 +122,72 @@ class IDWT2D(nn.Module):
         filter_2d = torch.outer(row_filter, col_filter)
         return filter_2d.unsqueeze(0).unsqueeze(0)
     
-    def forward(self, coeffs):
+    def _single_level_idwt(self, ll, lh, hl, hh):
+        """单层IDWT重构 - 使用Haar小波的精确实现以确保极小误差"""
+        b, c, h, w = ll.shape
+        
+        if self.wavelet == 'haar':
+            res = torch.zeros((b, c, h * 2, w * 2), device=ll.device, dtype=ll.dtype)
+            res[:, :, 0::2, 0::2] = (ll + lh + hl + hh) / 2.0
+            res[:, :, 0::2, 1::2] = (ll - lh + hl - hh) / 2.0
+            res[:, :, 1::2, 0::2] = (ll + lh - hl - hh) / 2.0
+            res[:, :, 1::2, 1::2] = (ll - lh - hl + hh) / 2.0
+            return res
+        else:
+            # 对于非Haar小波，使用转置卷积
+            ll_f = self.ll_filter.repeat(c, 1, 1, 1)
+            lh_f = self.lh_filter.repeat(c, 1, 1, 1)
+            hl_f = self.hl_filter.repeat(c, 1, 1, 1)
+            hh_f = self.hh_filter.repeat(c, 1, 1, 1)
+            
+            filter_size = ll_f.shape[-1]
+            padding = filter_size - 1
+            
+            rec_ll = F.conv_transpose2d(ll, ll_f, stride=2, groups=c, padding=padding // 2)
+            rec_lh = F.conv_transpose2d(lh, lh_f, stride=2, groups=c, padding=padding // 2)
+            rec_hl = F.conv_transpose2d(hl, hl_f, stride=2, groups=c, padding=padding // 2)
+            rec_hh = F.conv_transpose2d(hh, hh_f, stride=2, groups=c, padding=padding // 2)
+            
+            res = rec_ll + rec_lh + rec_hl + rec_hh
+            
+            target_h, target_w = h * 2, w * 2
+            curr_h, curr_w = res.shape[-2:]
+            diff_h, diff_w = curr_h - target_h, curr_w - target_w
+            res = res[:, :, diff_h//2:diff_h//2+target_h, diff_w//2:diff_w//2+target_w]
+            return res
+
+    def forward(self, coeffs_list):
         """
-        输入: (B, C*4, H, W) - 四个子带按通道拼接
-        输出: (B, C, H*2, W*2)
+        输入: 包含各级系数的列表 [LL_n, (LH_n, HL_n, HH_n), ..., (LH_1, HL_1, HH_1)]
+        输出: 重构图像 (B, C, H, W)
         """
-        b, c4, h, w = coeffs.shape
-        c = c4 // 4
+        last_ll = coeffs_list[0]
+        details = coeffs_list[1:]
         
-        # 分离四个子带
-        ll = coeffs[:, 0:c, :, :]
-        lh = coeffs[:, c:2*c, :, :]
-        hl = coeffs[:, 2*c:3*c, :, :]
-        hh = coeffs[:, 3*c:4*c, :, :]
-        
-        # 获取滤波器尺寸
-        filter_size = self.ll_filter.shape[-1]
-        pad = filter_size // 2
-        
-        # 上采样并应用滤波器
-        output_channels = []
-        
-        for i in range(c):
-            # 上采样
-            ll_up = F.interpolate(ll[:, i:i+1, :, :], scale_factor=2, mode='nearest')
-            lh_up = F.interpolate(lh[:, i:i+1, :, :], scale_factor=2, mode='nearest')
-            hl_up = F.interpolate(hl[:, i:i+1, :, :], scale_factor=2, mode='nearest')
-            hh_up = F.interpolate(hh[:, i:i+1, :, :], scale_factor=2, mode='nearest')
+        for lh, hl, hh in details:
+            last_ll = self._single_level_idwt(last_ll, lh, hl, hh)
             
-            # 手动padding
-            ll_up = F.pad(ll_up, (pad, pad, pad, pad), mode='reflect')
-            lh_up = F.pad(lh_up, (pad, pad, pad, pad), mode='reflect')
-            hl_up = F.pad(hl_up, (pad, pad, pad, pad), mode='reflect')
-            hh_up = F.pad(hh_up, (pad, pad, pad, pad), mode='reflect')
-            
-            # 应用重构滤波器
-            rec_ll = F.conv2d(ll_up, self.ll_filter, padding=0)
-            rec_lh = F.conv2d(lh_up, self.lh_filter, padding=0)
-            rec_hl = F.conv2d(hl_up, self.hl_filter, padding=0)
-            rec_hh = F.conv2d(hh_up, self.hh_filter, padding=0)
-            
-            # 求和
-            rec = rec_ll + rec_lh + rec_hl + rec_hh
-            output_channels.append(rec)
-        
-        output = torch.cat(output_channels, dim=1)
-        return output
+        return last_ll
 
 
 class DWTTransform(nn.Module):
-    """DWT变换工具类"""
+    """DWT变换工具类，支持多级"""
     
     def __init__(self, wavelet='haar', levels=1):
         super(DWTTransform, self).__init__()
         self.wavelet = wavelet
         self.levels = levels
         
-        self.dwt = DWT2D(wavelet)
-        self.idwt = IDWT2D(wavelet)
+        self.dwt = DWT2D(wavelet, levels)
+        self.idwt = IDWT2D(wavelet, levels)
     
     def forward(self, x):
-        """前向DWT变换"""
+        """分解为多级系数列表"""
         return self.dwt(x)
     
-    def inverse(self, coeffs):
-        """逆DWT变换"""
-        return self.idwt(coeffs)
+    def inverse(self, coeffs_list):
+        """从系数列表重构"""
+        return self.idwt(coeffs_list)
     
     def decompose(self, x):
         """分解为四个子带"""
@@ -200,28 +201,22 @@ class DWTTransform(nn.Module):
 def test_dwt():
     """测试DWT模块"""
     # 创建测试数据
+    levels = 2
     x = torch.randn(2, 3, 64, 64)
     
     # DWT变换
-    dwt = DWT2D('haar')
+    dwt = DWT2D('haar', levels=levels)
     coeffs = dwt(x)
-    print(f"DWT输出形状: {coeffs.shape}")  # 应该是 (2, 12, 32, 32)
-    
-    # 分解子带
-    ll, lh, hl, hh = dwt.decompose(x)
-    print(f"LL形状: {ll.shape}")  # (2, 3, 32, 32)
-    print(f"LH形状: {lh.shape}")
-    print(f"HL形状: {hl.shape}")
-    print(f"HH形状: {hh.shape}")
+    print(f"DWT输出层级: {len(coeffs)-1}")
     
     # 逆变换
-    idwt = IDWT2D('haar')
+    idwt = IDWT2D('haar', levels=levels)
     reconstructed = idwt(coeffs)
     print(f"重构形状: {reconstructed.shape}")  # (2, 3, 64, 64)
     
     # 计算重构误差
     error = torch.mean(torch.abs(x - reconstructed))
-    print(f"重构误差: {error.item():.6f}")
+    print(f"重构误差: {error.item():.10f}")
 
 
 if __name__ == "__main__":

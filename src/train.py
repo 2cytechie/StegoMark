@@ -44,6 +44,8 @@ class Trainer:
             lambda_sync=args.lambda_sync,
             lambda_confidence=args.lambda_confidence,
             lambda_perceptual=args.lambda_perceptual,
+            lambda_stn=args.lambda_stn,
+            lambda_ecc=args.lambda_ecc,
             use_perceptual=args.use_perceptual
         )
         
@@ -159,23 +161,41 @@ class Trainer:
             epoch_path = os.path.join(self.exp_dir, f'epoch_{epoch+1}.pth')
             torch.save(checkpoint, epoch_path)
     
+    def _get_ecc_mask(self, watermark):
+        """生成简单的 ECC 掩码（例如：每 7 位中前 3 位为 ECC）"""
+        b, c, h, w = watermark.shape
+        mask = torch.zeros((b, c, h, w), device=watermark.device)
+        
+        # 简单模拟：将图像顶部 1/4 视为 ECC 关键区域
+        mask[:, :, :h//4, :] = 1.0
+        return mask
+    
     def train_epoch(self, epoch):
         """训练一个epoch"""
         self.model.train()
         self.train_metrics.reset()
         
-        pbar = tqdm(self.train_loader, desc=f"Epoch {epoch+1}/{self.args.epochs} [Train]")
+        pbar = tqdm(self.train_loader, desc=f"Epoch {epoch+1}/{self.args.num_epochs} [Train]")
         
         for batch_idx, (images, watermarks) in enumerate(pbar):
             images = images.to(self.device)
             watermarks = watermarks.to(self.device)
             
+            # 生成 ECC 掩码
+            ecc_mask = self._get_ecc_mask(watermarks)
+            
             # 前向传播 - 有水印样本
-            watermarked, attacked, extracted_wm, confidence = self.model(images, watermarks)
+            # 根据 epoch 或参数决定是否开启组合攻击
+            # 修复组合攻击判断中的epochs变量名错误，应使用num_epochs
+            combined = self.args.combined_attack or (epoch > self.args.num_epochs // 2)
+            watermarked, attacked, extracted_wm, confidence, theta = self.model(
+                images, watermarks, combined_attack=combined
+            )
             
             # 计算损失
             loss, loss_dict = self.criterion(
-                images, watermarked, watermarks, extracted_wm, confidence
+                images, watermarked, watermarks, extracted_wm, confidence, 
+                theta=theta, ecc_mask=ecc_mask
             )
             
             # 反向传播
@@ -226,7 +246,7 @@ class Trainer:
                 'Loss': f"{loss.item():.4f}",
                 'PSNR': f"{psnr:.2f}",
                 'NC': f"{nc:.4f}",
-                'Conf': f"{confidence.mean().item():.4f}"
+                'Str': f"{self.model.get_embedding_strength(images):.4f}"
             })
         
         # 记录epoch平均指标
@@ -241,14 +261,14 @@ class Trainer:
         self.val_metrics.reset()
         
         with torch.no_grad():
-            pbar = tqdm(self.val_loader, desc=f"Epoch {epoch+1}/{self.args.epochs} [Val]")
+            pbar = tqdm(self.val_loader, desc=f"Epoch {epoch+1}/{self.args.num_epochs} [Val]")
             
             for images, watermarks in pbar:
                 images = images.to(self.device)
                 watermarks = watermarks.to(self.device)
                 
                 # 前向传播（无攻击）
-                watermarked, _, extracted_wm, confidence = self.model(
+                watermarked, _, extracted_wm, confidence, _ = self.model(
                     images, watermarks, no_attack=True
                 )
                 
@@ -283,9 +303,9 @@ class Trainer:
         print(f"开始训练，设备: {self.device}")
         print(f"实验目录: {self.exp_dir}")
         
-        for epoch in range(self.start_epoch, self.args.epochs):
+        for epoch in range(self.start_epoch, self.args.num_epochs):
             print(f"\n{'='*50}")
-            print(f"Epoch {epoch+1}/{self.args.epochs}")
+            print(f"Epoch {epoch+1}/{self.args.num_epochs}")
             print(f"学习率: {self.optimizer.param_groups[0]['lr']:.6f}")
             print(f"嵌入强度: {self.model.get_embedding_strength():.4f}")
             print(f"{'='*50}")
@@ -340,15 +360,18 @@ def parse_args():
     parser.add_argument('--lambda_sync', type=float, default=config.lambda_sync)
     parser.add_argument('--lambda_confidence', type=float, default=config.lambda_confidence)
     parser.add_argument('--lambda_perceptual', type=float, default=config.lambda_perceptual)
+    parser.add_argument('--lambda_stn', type=float, default=config.lambda_stn)
+    parser.add_argument('--lambda_ecc', type=float, default=config.lambda_ecc)
     parser.add_argument('--use_perceptual', action='store_true')
 
     # 训练参数 - 使用 config 作为默认值
-    parser.add_argument('--epochs', type=int, default=config.num_epochs)
+    parser.add_argument('--num_epochs', type=int, default=config.num_epochs)
     parser.add_argument('--batch_size', type=int, default=config.batch_size)
     parser.add_argument('--lr', type=float, default=config.learning_rate)
     parser.add_argument('--weight_decay', type=float, default=config.weight_decay)
     parser.add_argument('--lr_step', type=int, default=config.lr_step)
     parser.add_argument('--lr_gamma', type=float, default=config.lr_gamma)
+    parser.add_argument('--combined_attack', action='store_true', help='是否开启组合攻击训练模式')
 
     # 其他参数 - 使用 config 作为默认值
     parser.add_argument('--device', type=str, default=config.device)

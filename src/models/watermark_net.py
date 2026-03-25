@@ -1,7 +1,8 @@
 import torch
 import torch.nn as nn
+from ..config import config
 from .encoder import WatermarkEncoder
-from .decoder import WatermarkDecoder, MultiScaleDecoder
+from .decoder import WatermarkDecoder, MultiScaleDecoder, SpatialTransformer
 from .attack_simulator import AttackSimulator
 
 
@@ -12,13 +13,15 @@ class WatermarkNet(nn.Module):
         self,
         image_channels: int = 3,
         watermark_channels: int = 3,
-        hidden_dim: int = 64,
+        hidden_dim: int = config.hidden_dim,
         wavelet: str = 'haar',
+        levels: int = config.dwt_level,
         attack_prob: float = 0.5,
         use_multiscale_decoder: bool = True,
         num_scales: int = 3,
         block_size: int = 64,
-        overlap: int = 0
+        overlap: int = 0,
+        use_stn: bool = True
     ):
         super(WatermarkNet, self).__init__()
         
@@ -28,6 +31,7 @@ class WatermarkNet(nn.Module):
             watermark_channels=watermark_channels,
             hidden_dim=hidden_dim,
             wavelet=wavelet,
+            levels=levels,
             block_size=block_size,
             overlap=overlap
         )
@@ -35,12 +39,18 @@ class WatermarkNet(nn.Module):
         # 攻击模拟器
         self.attack_simulator = AttackSimulator(prob=attack_prob)
         
+        # STN 预处理模块
+        self.use_stn = use_stn
+        if self.use_stn:
+            self.stn = SpatialTransformer(image_channels, hidden_dim)
+        
         # 解码器
         if use_multiscale_decoder:
             self.decoder = MultiScaleDecoder(
                 image_channels=image_channels,
                 watermark_channels=watermark_channels,
                 hidden_dim=hidden_dim,
+                levels=levels,
                 num_scales=num_scales,
                 block_size=block_size,
                 overlap=overlap
@@ -51,13 +61,14 @@ class WatermarkNet(nn.Module):
                 watermark_channels=watermark_channels,
                 hidden_dim=hidden_dim,
                 wavelet=wavelet,
+                levels=levels,
                 block_size=block_size,
                 overlap=overlap
             )
         
         self.use_multiscale = use_multiscale_decoder
     
-    def forward(self, image, watermark, no_attack=False):
+    def forward(self, image, watermark, no_attack=False, combined_attack=False):
         """
         前向传播
         
@@ -65,12 +76,14 @@ class WatermarkNet(nn.Module):
             image: 载体图像 (B, 3, H, W)
             watermark: 水印图像 (B, 3, H, W)
             no_attack: 是否跳过攻击模拟
+            combined_attack: 是否应用组合攻击
         
         输出:
             watermarked_image: 含水印图像 (B, 3, H, W)
             attacked_image: 攻击后的图像 (B, 3, H, W)
             extracted_watermark: 提取的水印 (B, 3, H, W)
             confidence: 置信度 (B, 1)
+            theta: STN 变换矩阵
         """
         # 编码：嵌入水印
         watermarked_image = self.encoder(image, watermark)
@@ -79,24 +92,42 @@ class WatermarkNet(nn.Module):
         if no_attack:
             attacked_image = watermarked_image
         else:
-            attacked_image = self.attack_simulator(watermarked_image)
+            attacked_image = self.attack_simulator(watermarked_image, combined=combined_attack)
+        
+        # 解码前应用 STN 纠正几何畸变
+        if self.use_stn:
+            rectified_image, theta = self.stn(attacked_image)
+        else:
+            rectified_image = attacked_image
+            theta = None
         
         # 解码：提取水印
-        extracted_watermark, confidence = self.decoder(attacked_image)
+        extracted_watermark, confidence = self.decoder(rectified_image)
         
-        return watermarked_image, attacked_image, extracted_watermark, confidence
+        return watermarked_image, attacked_image, extracted_watermark, confidence, theta
     
     def encode(self, image, watermark):
         """仅编码（嵌入水印）"""
         return self.encoder(image, watermark)
     
     def decode(self, watermarked_image):
-        """仅解码（提取水印）"""
-        return self.decoder(watermarked_image)
+        """仅解码（提取水印，包含 STN 预处理）"""
+        if self.use_stn:
+            rectified_image, _ = self.stn(watermarked_image)
+        else:
+            rectified_image = watermarked_image
+            
+        return self.decoder(rectified_image)
     
-    def get_embedding_strength(self):
-        """获取当前嵌入强度"""
-        return torch.sigmoid(self.encoder.embedding_strength).item()
+    def get_embedding_strength(self, image=None):
+        """
+        获取当前嵌入强度。如果提供图像，则返回该图像的平均 JND 强度。
+        """
+        if image is not None:
+            with torch.no_grad():
+                jnd_mask = self.encoder.jnd_net(image)
+                return jnd_mask.mean().item()
+        return 0.5 # 默认参考值
 
 
 def test_watermark_net():
@@ -118,7 +149,7 @@ def test_watermark_net():
     
     # 训练模式
     net.train()
-    watermarked, attacked, extracted_wm, confidence = net(image, watermark)
+    watermarked, attacked, extracted_wm, confidence, theta = net(image, watermark)
     
     print("训练模式:")
     print(f"  输入图像: {image.shape}")
@@ -127,7 +158,9 @@ def test_watermark_net():
     print(f"  攻击后图像: {attacked.shape}")
     print(f"  提取水印: {extracted_wm.shape}")
     print(f"  置信度: {confidence.shape}")
-    print(f"  嵌入强度: {net.get_embedding_strength():.4f}")
+    if theta is not None:
+        print(f"  STN 变换矩阵: {theta.shape}")
+    print(f"  嵌入强度 (平均): {net.get_embedding_strength(image):.4f}")
     
     # 计算图像失真
     mse_image = torch.mean((image - watermarked) ** 2)
@@ -137,7 +170,7 @@ def test_watermark_net():
     # 评估模式
     net.eval()
     with torch.no_grad():
-        watermarked, attacked, extracted_wm, confidence = net(image, watermark, no_attack=True)
+        watermarked, attacked, extracted_wm, confidence, theta = net(image, watermark, no_attack=True)
     
     print("\n评估模式 (无攻击):")
     print(f"  置信度: {confidence.mean().item():.4f}")

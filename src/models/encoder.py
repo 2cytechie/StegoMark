@@ -25,6 +25,32 @@ class ResidualBlock(nn.Module):
         return out
 
 
+class JNDNetwork(nn.Module):
+    """
+    轻量级 JND (Just Noticeable Difference) 网络
+    用于生成像素级的自适应嵌入强度图，反映图像的纹理特征。
+    高纹理区域的 JND 值较高，平滑区域的 JND 值较低。
+    """
+    def __init__(self, in_channels=3):
+        super(JNDNetwork, self).__init__()
+        # 提取局部边缘和纹理特征
+        self.conv1 = nn.Conv2d(in_channels, 16, 3, padding=1)
+        self.conv2 = nn.Conv2d(16, 16, 3, padding=2, dilation=2) # 增大感受野
+        self.conv3 = nn.Conv2d(16, 1, 1) # 输出单通道掩膜
+        self.relu = nn.ReLU(inplace=True)
+        self.sigmoid = nn.Sigmoid()
+        
+    def forward(self, x):
+        """
+        输入: x (B, 3, H, W)
+        输出: mask (B, 1, H, W) 嵌入强度掩膜
+        """
+        out = self.relu(self.conv1(x))
+        out = self.relu(self.conv2(out))
+        mask = self.sigmoid(self.conv3(out))
+        return mask
+
+
 class FrequencyFusionBlock(nn.Module):
     """频域融合块 - 将水印特征融合到DWT系数"""
     
@@ -89,6 +115,7 @@ class WatermarkEncoder(nn.Module):
         watermark_channels: int = 3,
         hidden_dim: int = 64,
         wavelet: str = 'haar',
+        levels: int = 2,  # 默认2级
         block_size: int = config.watermark_size,
         overlap: int = config.overlap  # 重叠区域大小
     ):
@@ -97,12 +124,13 @@ class WatermarkEncoder(nn.Module):
         self.image_channels = image_channels
         self.watermark_channels = watermark_channels
         self.hidden_dim = hidden_dim
+        self.levels = levels
         self.block_size = block_size
         self.overlap = overlap
         
         # DWT变换
-        self.dwt = DWT2D(wavelet)
-        self.idwt = IDWT2D(wavelet)
+        self.dwt = DWT2D(wavelet, levels)
+        self.idwt = IDWT2D(wavelet, levels)
         
         # 预处理网络
         self.pre_conv = nn.Sequential(
@@ -111,11 +139,13 @@ class WatermarkEncoder(nn.Module):
             nn.ReLU(inplace=True),
         )
         
-        # 频域融合块
-        self.fusion_ll = FrequencyFusionBlock(hidden_dim)  # LL低频子带
-        self.fusion_lh = FrequencyFusionBlock(hidden_dim)  # LH水平高频子带
-        self.fusion_hl = FrequencyFusionBlock(hidden_dim)  # HL垂直高频子带
-        self.fusion_hh = FrequencyFusionBlock(hidden_dim)  # HH对角高频子带
+        # 多级频域融合块
+        self.fusion_blocks = nn.ModuleDict()
+        self.fusion_blocks['ll'] = FrequencyFusionBlock(hidden_dim)
+        for i in range(1, levels + 1):
+            self.fusion_blocks[f'lh_{i}'] = FrequencyFusionBlock(hidden_dim)
+            self.fusion_blocks[f'hl_{i}'] = FrequencyFusionBlock(hidden_dim)
+            self.fusion_blocks[f'hh_{i}'] = FrequencyFusionBlock(hidden_dim)
         
         # 后处理网络
         self.post_conv = nn.Sequential(
@@ -125,8 +155,9 @@ class WatermarkEncoder(nn.Module):
             nn.Conv2d(hidden_dim, image_channels, 3, padding=1),
         )
         
-        # 可学习的嵌入强度
-        self.embedding_strength = nn.Parameter(torch.tensor(0.5))
+        # JND 自适应嵌入强度掩膜生成器
+        self.jnd_net = JNDNetwork(image_channels)
+        
         # 水印增强网络 - 提高水印的鲁棒性
         self.watermark_enhance = nn.Sequential(
             nn.Conv2d(3, 16, 3, padding=1),
@@ -179,13 +210,14 @@ class WatermarkEncoder(nn.Module):
         
         return blocks, block_positions, (h, w)
     
-    def embed_watermark_in_block(self, block, watermark):
+    def embed_watermark_in_block(self, block, watermark, jnd_mask):
         """
-        在单个块中嵌入水印
+        在单个块中嵌入水印 (多级频域融合 + JND 自适应强度)
         
         输入: 
             block: 图像块 (B, C, block_size, block_size)
             watermark: 水印图像 (B, 3, H, W)
+            jnd_mask: JND 掩膜块 (B, 1, block_size, block_size)
         输出: 含水印的块
         """
         b, c, h, w = block.shape
@@ -197,36 +229,54 @@ class WatermarkEncoder(nn.Module):
         # 预处理
         feat = self.pre_conv(block)
         
-        # DWT分解
-        ll, lh, hl, hh = self.dwt.decompose(feat)
+        # DWT多级分解
+        coeffs_list = self.dwt(feat)
+        # coeffs_list: [LL_n, (LH_n, HL_n, HH_n), ..., (LH_1, HL_1, HH_1)]
         
-        # Resize水印以匹配DWT子带尺寸（所有子带）
+        # 融合过程
+        fused_coeffs = []
+        
+        # 处理LL子带 (最深层)
+        ll = coeffs_list[0]
         wm_ll = F.interpolate(enhanced_watermark, size=ll.shape[-2:], mode='bilinear', align_corners=False)
-        wm_lh = F.interpolate(enhanced_watermark, size=lh.shape[-2:], mode='bilinear', align_corners=False)
-        wm_hl = F.interpolate(enhanced_watermark, size=hl.shape[-2:], mode='bilinear', align_corners=False)
-        wm_hh = F.interpolate(enhanced_watermark, size=hh.shape[-2:], mode='bilinear', align_corners=False)
+        jnd_ll = F.interpolate(jnd_mask, size=ll.shape[-2:], mode='bilinear', align_corners=False)
         
-        # 在所有子带中嵌入水印（包含LL低频子带）
-        ll_embedded = self.fusion_ll(ll, wm_ll)
-        lh_embedded = self.fusion_lh(lh, wm_lh)
-        hl_embedded = self.fusion_hl(hl, wm_hl)
-        hh_embedded = self.fusion_hh(hh, wm_hh)
+        ll_embedded = self.fusion_blocks['ll'](ll, wm_ll)
+        # LL子带使用较低强度以保护画质，但仍受 JND 调节
+        ll_merged = ll + jnd_ll * 0.1 * (ll_embedded - ll) 
+        fused_coeffs.append(ll_merged)
         
-        # 合并且控制嵌入强度
-        strength = torch.sigmoid(self.embedding_strength)
+        # 处理Detail子带
+        details = coeffs_list[1:]
+        num_levels = len(details)
+        for i, (lh, hl, hh) in enumerate(details):
+            level_idx = num_levels - i # 1为最外层，num_levels为最内层
+            
+            # Resize水印和JND掩膜
+            subband_size = lh.shape[-2:]
+            wm_lh = F.interpolate(enhanced_watermark, size=subband_size, mode='bilinear', align_corners=False)
+            wm_hl = F.interpolate(enhanced_watermark, size=subband_size, mode='bilinear', align_corners=False)
+            wm_hh = F.interpolate(enhanced_watermark, size=subband_size, mode='bilinear', align_corners=False)
+            
+            jnd_subband = F.interpolate(jnd_mask, size=subband_size, mode='bilinear', align_corners=False)
+            
+            # 融合
+            lh_embedded = self.fusion_blocks[f'lh_{level_idx}'](lh, wm_lh)
+            hl_embedded = self.fusion_blocks[f'hl_{level_idx}'](hl, wm_hl)
+            hh_embedded = self.fusion_blocks[f'hh_{level_idx}'](hh, wm_hh)
+            
+            # 根据层级调整强度，外层更鲁棒但影响画质，内层更隐蔽
+            level_factor = 1.0 if level_idx == 1 else 0.8
+            current_strength = jnd_subband * level_factor
+            
+            lh_merged = lh + current_strength * (lh_embedded - lh)
+            hl_merged = hl + current_strength * (hl_embedded - hl)
+            hh_merged = hh + current_strength * (hh_embedded - hh)
+            
+            fused_coeffs.append((lh_merged, hl_merged, hh_merged))
         
-        # 在所有子带中嵌入水印（LL子带使用较低的嵌入强度）
-        ll_strength = strength * 0.1  # LL子带使用较低的嵌入强度以保护图像质量
-        ll_merged = ll + ll_strength * (ll_embedded - ll)
-        lh_merged = lh + strength * (lh_embedded - lh)
-        hl_merged = hl + strength * (hl_embedded - hl)
-        hh_merged = hh + strength * (hh_embedded - hh)
-        
-        # 合并所有子带
-        dwt_combined = torch.cat([ll_merged, lh_merged, hl_merged, hh_merged], dim=1)
-        
-        # IDWT重构
-        feat_reconstructed = self.idwt(dwt_combined)
+        # IDWT多级重构
+        feat_reconstructed = self.idwt(fused_coeffs)
         
         # 裁剪到原始尺寸
         feat_reconstructed = feat_reconstructed[:, :, :h, :w]
@@ -234,8 +284,9 @@ class WatermarkEncoder(nn.Module):
         # 后处理
         residual = self.post_conv(feat_reconstructed)
         
-        # 残差学习 - 自适应残差强度
-        watermarked = torch.clamp(block + torch.tanh(residual) * 0.1, 0, 1)
+        # 残差学习 - 自适应残差强度也受 JND 调节
+        # 这里的 0.1 是基础残差强度，jnd_mask 控制局部变化
+        watermarked = torch.clamp(block + torch.tanh(residual) * 0.1 * jnd_mask, 0, 1)
         
         return watermarked
     
@@ -293,31 +344,84 @@ class WatermarkEncoder(nn.Module):
         
         return torch.clamp(output, 0, 1)
     
-    def forward(self, image, watermark):
+    def tile_watermark(self, watermark, target_size):
         """
-        前向传播 - 分块处理版本
+        将 64x64 的水印平铺填充到目标尺寸 (H, W)
+        
+        输入: 
+            watermark: (B, 3, 64, 64)
+            target_size: (H, W)
+        输出: 
+            tiled_watermark: (B, 3, H, W)
+        """
+        b, c, h, w = watermark.shape
+        target_h, target_w = target_size
+        
+        # 计算需要重复的次数
+        repeat_h = (target_h + h - 1) // h
+        repeat_w = (target_w + w - 1) // w
+        
+        # 平铺并裁剪
+        tiled = watermark.repeat(1, 1, repeat_h, repeat_w)
+        return tiled[:, :, :target_h, :target_w]
+
+    def forward(self, image, watermark, return_jnd=False):
+        """
+        前向传播 - 全图连续嵌入版本 (解决边缘突变问题)
         
         输入:
             image: 载体图像 (B, 3, H, W)
-            watermark: 水印图像 (B, 3, H, W)
+            watermark: 水印图像 (B, 3, 64, 64)
+            return_jnd: 是否返回 JND 掩膜
         输出:
             watermarked_image: 含水印图像 (B, 3, H, W)
+            jnd_mask: (可选) JND 掩膜 (B, 1, H, W)
         """
-        # 步骤1: 将目标图片分块处理
-        blocks, block_positions, original_size = self.extract_blocks(image)
+        # 步骤1: 生成全图 JND 掩膜
+        jnd_mask = self.jnd_net(image)
         
-        # 步骤2-5: 对每个块进行DWT分解和水印嵌入
-        watermarked_blocks = []
-        for block in blocks:
-            # 调整水印大小以匹配当前块
-            block_watermark = F.interpolate(watermark, size=(block.shape[2], block.shape[3]), 
-                                           mode='bilinear', align_corners=False)
-            
-            # 在块中嵌入水印
-            watermarked_block = self.embed_watermark_in_block(block, block_watermark)
-            watermarked_blocks.append(watermarked_block)
+        # 步骤2: 将 64x64 水印平铺到全图尺寸
+        b, c, h, w = image.shape
+        tiled_watermark = self.tile_watermark(watermark, (h, w))
         
-        # 步骤6: 逆变换生成含水印图块，通过平滑融合技术拼回原图
-        watermarked_image = self.merge_blocks(watermarked_blocks, block_positions, original_size)
+        # 步骤3-5: 直接对全图进行 DWT 分解、频域融合和 IDWT 重构
+        # 我们重用之前的 embed_watermark_in_block 逻辑，因为它本身就是卷积实现的，支持任意尺寸
+        watermarked_image = self.embed_watermark_in_block(image, tiled_watermark, jnd_mask)
         
+        if return_jnd:
+            return watermarked_image, jnd_mask
         return watermarked_image
+
+
+def test_encoder():
+    """测试编码器 (全图平铺版本)"""
+    # 创建编码器
+    encoder = WatermarkEncoder(hidden_dim=64)
+    encoder.eval()
+    
+    # 测试数据
+    image = torch.randn(2, 3, 256, 256)
+    watermark = torch.randn(2, 3, 64, 64)
+    
+    with torch.no_grad():
+        # 全图平铺嵌入
+        watermarked = encoder(image, watermark)
+    
+    print(f"输入图像形状: {image.shape}")
+    print(f"输入水印形状: {watermark.shape}")
+    print(f"含水印图像形状: {watermarked.shape}")
+    
+    # 计算差异
+    diff = torch.abs(image - watermarked).mean()
+    print(f"平均残差强度: {diff.item():.6f}")
+    
+    # 验证平铺逻辑
+    tiled_wm = encoder.tile_watermark(watermark, (256, 256))
+    print(f"平铺水印形状: {tiled_wm.shape}")
+    # 检查第一个 64x64 块是否与原水印一致
+    is_same = torch.allclose(tiled_wm[:, :, :64, :64], watermark)
+    print(f"平铺对齐验证: {'通过' if is_same else '失败'}")
+
+
+if __name__ == "__main__":
+    test_encoder()

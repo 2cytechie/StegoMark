@@ -78,6 +78,10 @@ class ResizeAndTile:
             new_w = self.size
             new_h = int(h * self.size / w)
         
+        # 确保 new_h, new_w 至少为1
+        new_h = max(1, new_h)
+        new_w = max(1, new_w)
+        
         # Resize
         img = TF.resize(img, [new_h, new_w], antialias=True)
         
@@ -94,3 +98,25 @@ class ResizeAndTile:
                 result[:, i:end_i, j:end_j] = img[:, :copy_h, :copy_w]
         
         return result
+
+
+class ResizeMultipleOf:
+    """将图像 Resize 到指定倍数的尺寸"""
+    
+    def __init__(self, multiple: int = 64):
+        self.multiple = multiple
+        
+    def __call__(self, img: torch.Tensor) -> torch.Tensor:
+        c, h, w = img.shape
+        
+        new_h = (h // self.multiple) * self.multiple
+        new_w = (w // self.multiple) * self.multiple
+        
+        # 确保尺寸至少为 multiple
+        new_h = max(self.multiple, new_h)
+        new_w = max(self.multiple, new_w)
+        
+        if new_h == h and new_w == w:
+            return img
+            
+        return TF.resize(img, [new_h, new_w], antialias=True)

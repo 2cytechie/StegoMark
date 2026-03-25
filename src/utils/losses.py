@@ -65,6 +65,42 @@ class PerceptualLoss(nn.Module):
         return loss
 
 
+class STNAlignmentLoss(nn.Module):
+    """STN 对齐损失 - 让 theta 趋近单位阵"""
+    
+    def __init__(self):
+        super(STNAlignmentLoss, self).__init__()
+        
+    def forward(self, theta):
+        if theta is None:
+            return 0.0
+            
+        # 目标是单位阵 [1, 0, 0], [0, 1, 0]
+        identity = torch.tensor([
+            [1, 0, 0],
+            [0, 1, 0]
+        ], dtype=theta.dtype, device=theta.device).unsqueeze(0).repeat(theta.size(0), 1, 1)
+        
+        return F.mse_loss(theta, identity)
+
+
+class ECCGuidanceLoss(nn.Module):
+    """ECC 引导损失 - 对关键位给予更高权重"""
+    
+    def __init__(self):
+        super(ECCGuidanceLoss, self).__init__()
+        
+    def forward(self, pred, target, mask=None):
+        if mask is None:
+            return F.mse_loss(pred, target)
+        
+        # mask 中 1 表示 ECC 位，0 表示普通位（或根据需要调整权重）
+        # 这里让 ECC 位的损失权重更高
+        weights = 1.0 + mask * 4.0  # ECC 位权重为 5.0，普通位为 1.0
+        loss = weights * (pred - target) ** 2
+        return torch.mean(loss)
+
+
 class WatermarkLoss(nn.Module):
     """水印系统综合损失函数"""
     
@@ -75,6 +111,8 @@ class WatermarkLoss(nn.Module):
         lambda_sync=0.5,
         lambda_confidence=0.3,
         lambda_perceptual=0.1,
+        lambda_stn=0.01,
+        lambda_ecc=0.5,
         use_perceptual=True
     ):
         super(WatermarkLoss, self).__init__()
@@ -84,10 +122,18 @@ class WatermarkLoss(nn.Module):
         self.lambda_sync = lambda_sync
         self.lambda_confidence = lambda_confidence
         self.lambda_perceptual = lambda_perceptual
+        self.lambda_stn = lambda_stn
+        self.lambda_ecc = lambda_ecc
         self.use_perceptual = use_perceptual
         
         # MSE损失
         self.mse_loss = nn.MSELoss()
+        
+        # STN对齐损失
+        self.stn_loss = STNAlignmentLoss()
+        
+        # ECC引导损失
+        self.ecc_loss = ECCGuidanceLoss()
         
         # 感知损失
         if use_perceptual:
@@ -100,6 +146,8 @@ class WatermarkLoss(nn.Module):
         original_watermark,
         extracted_watermark,
         confidence,
+        theta=None,
+        ecc_mask=None,
         no_attack=False
     ):
         """
@@ -111,35 +159,38 @@ class WatermarkLoss(nn.Module):
             original_watermark: 原始水印
             extracted_watermark: 提取的水印
             confidence: 置信度预测
+            theta: STN 变换矩阵
+            ecc_mask: ECC 位掩码
             no_attack: 是否没有攻击
-        
-        返回:
-            total_loss: 总损失
-            loss_dict: 各分项损失的字典
         """
         loss_dict = {}
         
-        # 1. 图像失真损失 - 确保水印嵌入不会过度扭曲原图
+        # 1. 图像失真损失
         loss_image = self.mse_loss(watermarked_image, original_image)
         loss_dict['image'] = loss_image.item()
         
-        # 2. 水印提取损失 - 确保能准确提取水印
-        loss_watermark = self.mse_loss(extracted_watermark, original_watermark)
-        loss_dict['watermark'] = loss_watermark.item()
+        # 2. 水印提取损失 - 结合 MSE 和 BCE 增强对比度
+        loss_wm_mse = self.mse_loss(extracted_watermark, original_watermark)
+        # 确保输入在 [0, 1] 范围内，增加数值稳定性
+        eps = 1e-7
+        extracted_watermark_clamped = torch.clamp(extracted_watermark, eps, 1.0 - eps)
+        loss_wm_bce = F.binary_cross_entropy(extracted_watermark_clamped, original_watermark)
         
-        # 3. 同步损失 - 编码器和解码器协同工作
-        # 当无攻击时，提取的水印应该与原始水印一致
+        # 综合水印损失 (1:1 结合 MSE 和 BCE)
+        loss_watermark = 0.5 * loss_wm_mse + 0.5 * loss_wm_bce
+        loss_dict['watermark'] = loss_watermark.item()
+        loss_dict['wm_mse'] = loss_wm_mse.item()
+        loss_dict['wm_bce'] = loss_wm_bce.item()
+        
+        # 3. 同步损失
         if no_attack:
             loss_sync = loss_watermark
         else:
-            # 有攻击时，损失应该较小（表示模型学到了鲁棒性）
-            loss_sync = F.relu(0.1 - loss_watermark)  # 如果损失太小，给予惩罚
+            loss_sync = F.relu(0.1 - loss_watermark)
         loss_dict['sync'] = loss_sync.item()
         
-        # 4. 置信度损失 - 让置信度真实反映水印提取质量
-        # 根据NC（归一化相关系数）计算目标置信度
+        # 4. 置信度损失
         with torch.no_grad():
-            # 计算当前提取质量
             wm1_bin = (original_watermark > 0.5).float()
             wm2_bin = (extracted_watermark > 0.5).float()
             wm1_flat = wm1_bin.view(wm1_bin.size(0), -1)
@@ -147,20 +198,25 @@ class WatermarkLoss(nn.Module):
             numerator = torch.sum(wm1_flat * wm2_flat, dim=1)
             denominator = torch.sqrt(torch.sum(wm1_flat ** 2, dim=1) * torch.sum(wm2_flat ** 2, dim=1))
             nc = numerator / (denominator + 1e-8)
-            
-            # NC > 0.8 认为提取成功，目标置信度为NC值；否则为0
-            target_confidence = torch.where(nc > 0.8, nc, torch.zeros_like(nc))
-            target_confidence = target_confidence.view(-1, 1)
+            target_confidence = torch.where(nc > 0.8, nc, torch.zeros_like(nc)).view(-1, 1)
         
         loss_confidence = F.binary_cross_entropy(confidence, target_confidence)
         loss_dict['confidence'] = loss_confidence.item()
         
-        # 5. 感知损失（可选）
+        # 5. 感知损失
         if self.use_perceptual:
             loss_perceptual = self.perceptual_loss(watermarked_image, original_image)
             loss_dict['perceptual'] = loss_perceptual.item()
         else:
             loss_perceptual = 0.0
+            
+        # 6. STN对齐损失
+        loss_stn = self.stn_loss(theta) if theta is not None else torch.tensor(0.0, device=original_image.device)
+        loss_dict['stn'] = loss_stn.item()
+        
+        # 7. ECC引导损失
+        loss_ecc = self.ecc_loss(extracted_watermark, original_watermark, ecc_mask)
+        loss_dict['ecc'] = loss_ecc.item()
         
         # 总损失
         total_loss = (
@@ -168,7 +224,9 @@ class WatermarkLoss(nn.Module):
             self.lambda_watermark * loss_watermark +
             self.lambda_sync * loss_sync +
             self.lambda_confidence * loss_confidence +
-            self.lambda_perceptual * loss_perceptual
+            self.lambda_perceptual * loss_perceptual +
+            self.lambda_stn * loss_stn +
+            self.lambda_ecc * loss_ecc
         )
         
         loss_dict['total'] = total_loss.item()
@@ -226,6 +284,8 @@ def test_losses():
     extracted_watermark = torch.clamp(extracted_watermark, 0, 1)
     
     confidence = torch.rand(batch_size, 1)
+    theta = torch.randn(batch_size, 2, 3)
+    ecc_mask = torch.ones(batch_size, 3, 64, 64)
     
     print("测试损失函数:")
     
@@ -236,7 +296,9 @@ def test_losses():
         watermarked_image,
         original_watermark,
         extracted_watermark,
-        confidence
+        confidence,
+        theta=theta,
+        ecc_mask=ecc_mask
     )
     
     print(f"总损失: {total_loss.item():.4f}")

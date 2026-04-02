@@ -29,7 +29,7 @@ def demo_embed_extract(dataset, checkpoint_path=None):
     print("StegoMark 盲水印系统演示")
     print("=" * 60)
 
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    device = torch.device(config.device if torch.cuda.is_available() else 'cpu')
     print(f"\n使用设备: {device}")
 
     # 创建或加载模型

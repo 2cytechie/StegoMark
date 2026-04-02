@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from ..config import config
 from ..dwt import DWT2D, IDWT2D
+from ..fft import FFT2D, IFFT2D
 
 
 class ResidualBlock(nn.Module):
@@ -132,6 +133,10 @@ class WatermarkEncoder(nn.Module):
         self.dwt = DWT2D(wavelet, levels)
         self.idwt = IDWT2D(wavelet, levels)
         
+        # FFT变换
+        self.fft = FFT2D()
+        self.ifft = IFFT2D()
+        
         # 预处理网络
         self.pre_conv = nn.Sequential(
             nn.Conv2d(image_channels, hidden_dim, 3, padding=1),
@@ -146,6 +151,8 @@ class WatermarkEncoder(nn.Module):
             self.fusion_blocks[f'lh_{i}'] = FrequencyFusionBlock(hidden_dim)
             self.fusion_blocks[f'hl_{i}'] = FrequencyFusionBlock(hidden_dim)
             self.fusion_blocks[f'hh_{i}'] = FrequencyFusionBlock(hidden_dim)
+        
+        self.fusion_blocks['fft'] = FrequencyFusionBlock(hidden_dim)
         
         # 后处理网络
         self.post_conv = nn.Sequential(
@@ -229,7 +236,7 @@ class WatermarkEncoder(nn.Module):
         # 预处理
         feat = self.pre_conv(block)
         
-        # DWT多级分解
+        # 1. DWT多级分解
         coeffs_list = self.dwt(feat)
         # coeffs_list: [LL_n, (LH_n, HL_n, HH_n), ..., (LH_1, HL_1, HH_1)]
         
@@ -278,11 +285,44 @@ class WatermarkEncoder(nn.Module):
         # IDWT多级重构
         feat_reconstructed = self.idwt(fused_coeffs)
         
-        # 裁剪到原始尺寸
+        # 裁剪 DWT 重构结果到原始特征尺寸 (解决奇数尺寸导致的填充问题)
         feat_reconstructed = feat_reconstructed[:, :, :h, :w]
         
+        # 2. FFT嵌入路径
+        # 计算幅度谱和相位谱
+        mag, phase = self.fft(feat)
+        
+        # 水印嵌入幅度谱 (针对中频区域)
+        wm_fft = F.interpolate(enhanced_watermark, size=mag.shape[-2:], mode='bilinear', align_corners=False)
+        jnd_fft = F.interpolate(jnd_mask, size=mag.shape[-2:], mode='bilinear', align_corners=False)
+        
+        # 使用 FrequencyFusionBlock 融合 FFT 幅度特征
+        mag_embedded = self.fusion_blocks['fft'](mag, wm_fft)
+        
+        # 创建幅度掩码，限制在指定半径的中频区域嵌入
+        b, c, h_fft, w_fft = mag.shape
+        y = torch.linspace(-1, 1, h_fft, device=mag.device).view(-1, 1).repeat(1, w_fft)
+        x = torch.linspace(-1, 1, w_fft, device=mag.device).view(1, -1).repeat(h_fft, 1)
+        radius = torch.sqrt(x**2 + y**2)
+        
+        # 定义中频掩码 (归一化半径范围内)
+        radius_mask = (radius >= config.dft_radius_min) & (radius <= config.dft_radius_max)
+        radius_mask = radius_mask.float().unsqueeze(0).unsqueeze(0)
+        
+        # 合并 DWT 融合结果
+        mag_merged = mag + jnd_fft * radius_mask * 0.5 * (mag_embedded - mag)
+        
+        # 逆 FFT 重构
+        feat_fft_reconstructed = self.ifft(mag_merged, phase)
+        
+        # 融合 DWT 和 FFT 两个分支的特征 (按权重相加)
+        feat_final = 0.5 * feat_reconstructed + 0.5 * feat_fft_reconstructed
+        
+        # 裁剪到原始尺寸
+        feat_final = feat_final[:, :, :h, :w]
+        
         # 后处理
-        residual = self.post_conv(feat_reconstructed)
+        residual = self.post_conv(feat_final)
         
         # 残差学习 - 自适应残差强度也受 JND 调节
         # 这里的 0.1 是基础残差强度，jnd_mask 控制局部变化

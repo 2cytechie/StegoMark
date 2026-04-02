@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from ..config import config
 from ..dwt import DWT2D, IDWT2D
+from ..fft import FFT2D
 
 
 class SpatialTransformer(nn.Module):
@@ -115,10 +116,20 @@ class WatermarkDecoder(nn.Module):
         self.dwt = DWT2D(wavelet, levels)
         self.idwt = IDWT2D(wavelet, levels)
         
+        # FFT变换
+        self.fft = FFT2D()
+        
         # 频域特征提取网络 - 输入通道数为 image_channels * (3 * levels + 1)
         freq_in_channels = image_channels * (3 * levels + 1)
         self.freq_encoder = nn.Sequential(
             ConvBlock(freq_in_channels, hidden_dim),
+            ConvBlock(hidden_dim, hidden_dim),
+            AttentionBlock(hidden_dim),
+        )
+        
+        # 傅里叶域特征提取网络 (FFT幅度谱)
+        self.fft_encoder = nn.Sequential(
+            ConvBlock(image_channels, hidden_dim),
             ConvBlock(hidden_dim, hidden_dim),
             AttentionBlock(hidden_dim),
         )
@@ -130,9 +141,9 @@ class WatermarkDecoder(nn.Module):
             AttentionBlock(hidden_dim),
         )
         
-        # 双分支融合
+        # 三分支融合 (DWT + FFT + Spatial)
         self.fusion = nn.Sequential(
-            ConvBlock(hidden_dim * 2, hidden_dim),
+            ConvBlock(hidden_dim * 3, hidden_dim),
             ConvBlock(hidden_dim, hidden_dim),
         )
         
@@ -295,8 +306,14 @@ class WatermarkDecoder(nn.Module):
         # === 分支2: 空间域特征提取 ===
         spatial_feat = self.spatial_encoder(block)
         
-        # === 特征融合 ===
-        combined = torch.cat([freq_feat, spatial_feat], dim=1)
+        # === 分支3: 傅里叶域特征提取 (FFT 幅度谱) ===
+        mag, _ = self.fft(block)
+        # 将幅度谱缩放到合理范围 (取 log) 以增强弱特征
+        mag_log = torch.log1p(mag)
+        fft_feat = self.fft_encoder(mag_log)
+        
+        # === 特征融合 (DWT + FFT + Spatial) ===
+        combined = torch.cat([freq_feat, spatial_feat, fft_feat], dim=1)
         fused = self.fusion(combined)
         
         # === 水印重建 ===

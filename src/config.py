@@ -18,7 +18,7 @@ class Config:
     num_workers: int = 4  # 数据加载器线程数
 
     # demo参数
-    demo_model_path: str = "checkpoints/latest.pth"
+    demo_model_path: str = "checkpoints/best.pth"
     
     # 输出路径
     checkpoint_dir: str = "checkpoints"
@@ -26,7 +26,7 @@ class Config:
     save_interval: int = 5         # 检查点保存间隔
     
     # 继续训练配置
-    resume_training: bool = False  # 是否开启继续训练
+    resume_training: bool = True  # 是否开启继续训练
     resume_checkpoint: str = "checkpoints/latest.pth"  # 继续训练的检查点文件路径
     
     # 设备
@@ -39,7 +39,7 @@ class Config:
     
     # 训练参数
     batch_size: int = 4
-    num_epochs: int = 20
+    num_epochs: int = 50
     learning_rate: float = 1e-4
     weight_decay: float = 1e-5
     hidden_dim: int = 128           # 隐藏层维度
@@ -47,6 +47,10 @@ class Config:
     lr_step: int = 30               # 学习率衰减周期
     lr_gamma: float = 0.5           # 学习率衰减因子
     use_multiscale_decoder: bool = True  # 是否使用多尺度解码器
+    
+    # DFT参数
+    dft_radius_min: float = 0.1     # DFT 嵌入半径最小值 (归一化 0-1)
+    dft_radius_max: float = 0.5     # DFT 嵌入半径最大值
     
     # 损失权重
     lambda_image: float = 1.0       # 图像失真损失权重

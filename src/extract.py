@@ -18,7 +18,7 @@ class WatermarkExtractor:
     """水印提取器"""
     
     def __init__(self, checkpoint_path, device='cuda'):
-        self.device = torch.device(device if torch.cuda.is_available() else 'cpu')
+        self.device = torch.device(device)
         
         # 加载模型
         self.model = self._load_model(checkpoint_path)

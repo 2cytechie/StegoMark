@@ -131,7 +131,7 @@ class Trainer:
         self.model.load_state_dict(checkpoint['model_state_dict'])
         self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
         self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
-        self.start_epoch = checkpoint['epoch']
+        self.start_epoch = checkpoint['epoch'] + 1
         self.best_psnr = checkpoint.get('best_psnr', 0.0)
         print(f"从epoch {self.start_epoch}继续训练")
     

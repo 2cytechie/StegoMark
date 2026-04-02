@@ -165,6 +165,13 @@ class IDWT2D(nn.Module):
         details = coeffs_list[1:]
         
         for lh, hl, hh in details:
+            # 确保 last_ll 的尺寸与当前层级的细节子带匹配 (解决多级分解中奇数尺寸导致的填充不一致)
+            curr_h, curr_w = last_ll.shape[-2:]
+            target_h, target_w = lh.shape[-2:]
+            
+            if curr_h != target_h or curr_w != target_w:
+                last_ll = last_ll[:, :, :target_h, :target_w]
+                
             last_ll = self._single_level_idwt(last_ll, lh, hl, hh)
             
         return last_ll

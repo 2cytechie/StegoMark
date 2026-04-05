@@ -64,7 +64,13 @@ def save_comparison(
     axes[1, 1].imshow(tensor_to_image(extracted_watermark))
     title = 'Extracted Watermark'
     if metrics:
-        title += f"\nNC: {metrics.get('nc', 0):.4f}, BER: {metrics.get('ber', 0):.4f}"
+        nc = metrics.get('nc', 0)
+        ber = metrics.get('ber', 0)
+        wm_ssim = metrics.get('wm_ssim')
+        
+        title += f"\nNC: {nc:.4f}, BER: {ber:.4f}"
+        if wm_ssim is not None:
+            title += f", SSIM: {wm_ssim:.4f}"
     axes[1, 1].set_title(title)
     axes[1, 1].axis('off')
     

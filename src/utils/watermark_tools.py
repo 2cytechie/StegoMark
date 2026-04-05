@@ -1,6 +1,7 @@
 import numpy as np
 import torch
 import random
+import cv2
 
 
 class ArnoldScrambler:
@@ -326,11 +327,98 @@ class WatermarkProcessor:
         return recovered
 
 
+
+class ImageRepairer:
+    """
+    水印图像修复工具类，用于对提取出的 64x64 水印图像进行后处理修复。
+    """
+    
+    @staticmethod
+    def denoise(image):
+        """
+        去除水印图像中的噪声 (中值滤波)
+        image: numpy 数组 (H, W, C) 或 (H, W), uint8 类型
+        """
+        if image.dtype != np.uint8:
+            image = (image * 255).astype(np.uint8)
+        
+        # 使用中值滤波去除椒盐噪声，ksize=3 是常用的平衡点
+        denoised = cv2.medianBlur(image, 3)
+        return denoised
+
+    @staticmethod
+    def sharpen(image):
+        """
+        锐化水印图像，增强边缘
+        """
+        # 锐化算子
+        kernel = np.array([[-1,-1,-1], [-1,9,-1], [-1,-1,-1]])
+        sharpened = cv2.filter2D(image, -1, kernel)
+        return sharpened
+
+    @staticmethod
+    def binarize_otsu(image):
+        """
+        使用 Otsu 算法进行自适应二值化
+        """
+        if len(image.shape) == 3:
+            # 转换为灰度图进行二值化
+            gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+        else:
+            gray = image
+            
+        _, binarized = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        
+        # 如果原始是彩色，可能需要转回 3 通道以保持一致性
+        if len(image.shape) == 3:
+            binarized = cv2.cvtColor(binarized, cv2.COLOR_GRAY2RGB)
+            
+        return binarized
+
+    @staticmethod
+    def morphological_clean(image):
+        """
+        使用形态学操作清理二值图中的孤立噪点
+        """
+        kernel = np.ones((2,2), np.uint8)
+        # 开运算：先腐蚀后膨胀，去除外部小噪点
+        cleaned = cv2.morphologyEx(image, cv2.MORPH_OPEN, kernel)
+        # 闭运算：先膨胀后腐蚀，填充内部小孔洞
+        cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_CLOSE, kernel)
+        return cleaned
+
+    @staticmethod
+    def repair(image, methods=['denoise', 'sharpen']):
+        """
+        综合修复流水线
+        """
+        processed = image.copy()
+        
+        # 1. 去噪
+        if 'denoise' in methods:
+            processed = ImageRepairer.denoise(processed)
+        
+        # 2. 锐化
+        if 'sharpen' in methods:
+            processed = ImageRepairer.sharpen(processed)
+            
+        # 3. 自适应二值化 (如果需要)
+        if 'otsu' in methods:
+            processed = ImageRepairer.binarize_otsu(processed)
+            
+        # 4. 形态学清理 (通常用于二值化后)
+        if 'morph' in methods:
+            processed = ImageRepairer.morphological_clean(processed)
+            
+        return processed
+
+
 def get_watermark_tools():
     """工厂方法获取工具实例"""
     return {
         'arnold': ArnoldScrambler(),
         'key_scramble': KeyScrambler(),
         'hamming': HammingCoder(),
-        'rs': ReedSolomonCoder()
+        'rs': ReedSolomonCoder(),
+        'repairer': ImageRepairer()
     }

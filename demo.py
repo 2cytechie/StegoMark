@@ -29,7 +29,19 @@ def demo_embed_extract(dataset, checkpoint_path=None):
     print("StegoMark 盲水印系统演示")
     print("=" * 60)
 
-    device = torch.device(config.device if torch.cuda.is_available() else 'cpu')
+    # 更加鲁棒的设备检测，防止 CUDA 环境损坏导致的崩溃
+    device = torch.device('cpu') # 默认 CPU
+    if config.device == 'cuda' and torch.cuda.is_available():
+        import subprocess
+        test_code = "import torch; torch.zeros(1).cuda(); torch.fft.fft(torch.zeros(1).cuda())"
+        try:
+            # 在子进程中运行测试代码，超时时间 5 秒
+            subprocess.run([sys.executable, "-c", test_code], check=True, capture_output=True, timeout=5)
+            device = torch.device('cuda')
+        except Exception as e:
+            print(f"\n警告: CUDA 环境不可用 ({e})，自动回退到 CPU")
+            device = torch.device('cpu')
+        
     print(f"\n使用设备: {device}")
 
     # 创建或加载模型
@@ -99,6 +111,8 @@ def demo_embed_extract(dataset, checkpoint_path=None):
     print(f"  PSNR (图像质量): {metrics['psnr']:.2f} dB")
     print(f"  SSIM (结构相似): {metrics['ssim']:.4f}")
     print(f"  NC   (水印相关): {metrics['nc']:.4f}")
+    if 'wm_ssim' in metrics:
+        print(f"  SSIM (水印结构): {metrics['wm_ssim']:.4f}")
     print(f"  BER  (误码率):   {metrics['ber']:.4f}")
     print(f"  置信度:          {confidence.item():.4f}")
     print("=" * 60)
@@ -187,8 +201,8 @@ def demo_robustness(data_loader, checkpoint_path=None):
         '旋转': attack_sim.random_rotate,
     }
     
-    print("\n攻击类型          PSNR(dB)    NC")
-    print("-" * 40)
+    print("\n攻击类型          PSNR(dB)    NC        WM-SSIM")
+    print("-" * 50)
     
     # 先提取一次水印以获取尺寸
     with torch.no_grad():
@@ -217,22 +231,25 @@ def demo_robustness(data_loader, checkpoint_path=None):
             extracted, _ = model.decode(attacked)
         
         # 计算指标
+        from src.utils.metrics import calculate_ssim
         psnr = calculate_psnr(image_tensor, attacked)
         nc = calculate_nc(watermark_tensor_resized, extracted)
+        wm_ssim = calculate_ssim(watermark_tensor_resized, extracted)
         
         # 计算BER
         from src.utils.metrics import calculate_ber
         ber = calculate_ber(watermark_tensor_resized, extracted)
         
-        print(f"{name:<12} {psnr:>8.2f}  {nc:>8.4f}")
-        results.append((name, psnr, nc))
+        print(f"{name:<12} {psnr:>8.2f}  {nc:>8.4f}  {wm_ssim:>8.4f}")
+        results.append((name, psnr, nc, wm_ssim))
         
         # 保存该攻击的对比图
         attack_metrics = {
             'psnr': psnr,
-            'ssim': 0,  # 暂不计算SSIM
+            'ssim': 0,  # 暂不计算载体SSIM
             'nc': nc,
-            'ber': ber
+            'ber': ber,
+            'wm_ssim': wm_ssim
         }
         
         # 将中文攻击名称转换为英文文件名
@@ -253,7 +270,7 @@ def demo_robustness(data_loader, checkpoint_path=None):
             comparison_path, attack_metrics
         )
     
-    print("-" * 40)
+    print("-" * 50)
     print(f"\n攻击对比图已保存到 {output_dir}/ 目录:")
     for name in attacks.keys():
         filename = attack_name_map.get(name, name)

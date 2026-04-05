@@ -10,7 +10,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.models import WatermarkNet
-from src.utils import calculate_psnr, calculate_ssim, calculate_nc, calculate_ber
+from src.utils import calculate_psnr, calculate_ssim, calculate_nc, calculate_ber, ImageRepairer
 from src.data.transforms import ResizeAndTile, ResizeMultipleOf
 
 
@@ -88,7 +88,11 @@ class WatermarkExtractor:
         
         return watermark
     
-    def extract(self, image_path, output_path=None, return_confidence=False, binarize=False):
+    def repair_watermark(self, watermark_array, methods=['denoise', 'sharpen']):
+        """对提取出的水印进行修复处理"""
+        return ImageRepairer.repair(watermark_array, methods=methods)
+    
+    def extract(self, image_path, output_path=None, return_confidence=False, binarize=False, repair=False):
         """
         从图像中提取水印
         
@@ -97,6 +101,7 @@ class WatermarkExtractor:
             output_path: 输出水印图像路径（可选）
             return_confidence: 是否返回置信度
             binarize: 是否二值化输出
+            repair: 是否进行修复处理
         
         返回:
             watermark: 提取的水印图像 (PIL.Image)
@@ -111,6 +116,14 @@ class WatermarkExtractor:
         
         # 后处理
         watermark_array = self.postprocess_watermark(extracted_wm, binarize=binarize)
+        
+        # 修复处理
+        if repair:
+            repair_methods = ['denoise', 'sharpen']
+            if binarize:
+                repair_methods.extend(['otsu', 'morph'])
+            watermark_array = self.repair_watermark(watermark_array, methods=repair_methods)
+            
         watermark_image = Image.fromarray(watermark_array)
         
         # 保存
@@ -192,6 +205,7 @@ def main():
     parser.add_argument('--output', type=str, help='输出图像路径')
     parser.add_argument('--device', type=str, default='cuda', help='设备: cuda 或 cpu')
     parser.add_argument('--binarize', action='store_true', help='是否对提取出的水印进行二值化处理')
+    parser.add_argument('--repair', action='store_true', help='是否对提取出的水印进行修复处理')
     
     args = parser.parse_args()
     
@@ -206,7 +220,7 @@ def main():
         print(f"水印嵌入完成")
         
     elif args.mode == 'extract':
-        result = extractor.extract(args.image, args.output, return_confidence=True, binarize=args.binarize)
+        result = extractor.extract(args.image, args.output, return_confidence=True, binarize=args.binarize, repair=args.repair)
         if isinstance(result, tuple):
             watermark, confidence = result
             print(f"水印提取完成，置信度: {confidence:.4f}")

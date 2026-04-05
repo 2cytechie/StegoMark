@@ -74,13 +74,10 @@ def calculate_nc(watermark1, watermark2):
         nc: NC值 [-1, 1]
     """
     if isinstance(watermark1, torch.Tensor):
-        # 二值化
-        wm1_bin = (watermark1 > 0.5).float()
-        wm2_bin = (watermark2 > 0.5).float()
-        
-        # 展平
-        wm1_flat = wm1_bin.view(wm1_bin.size(0), -1)
-        wm2_flat = wm2_bin.view(wm2_bin.size(0), -1)
+        # 展平（不进行二值化，直接在 [0, 1] 像素值上计算）
+        # 这样对非二值水印（如自然图像）更准确，对二值水印也同样适用
+        wm1_flat = watermark1.view(watermark1.size(0), -1)
+        wm2_flat = watermark2.view(watermark2.size(0), -1)
         
         # 计算NC
         numerator = torch.sum(wm1_flat * wm2_flat, dim=1)
@@ -90,11 +87,8 @@ def calculate_nc(watermark1, watermark2):
         return nc.mean().item()
     else:
         # numpy版本
-        wm1_bin = (watermark1 > 0.5).astype(np.float32)
-        wm2_bin = (watermark2 > 0.5).astype(np.float32)
-        
-        wm1_flat = wm1_bin.flatten()
-        wm2_flat = wm2_bin.flatten()
+        wm1_flat = watermark1.flatten()
+        wm2_flat = watermark2.flatten()
         
         numerator = np.sum(wm1_flat * wm2_flat)
         denominator = np.sqrt(np.sum(wm1_flat ** 2) * np.sum(wm2_flat ** 2))
@@ -105,6 +99,8 @@ def calculate_nc(watermark1, watermark2):
 def calculate_ber(watermark1, watermark2):
     """
     计算BER (Bit Error Rate) 误码率
+    
+    注意：此指标会先将水印二值化（以0.5为阈值），仅适用于二值化场景。
     
     输入:
         watermark1, watermark2: 水印张量 (B, C, H, W) 或 (C, H, W) 或 (H, W)
@@ -144,12 +140,14 @@ def evaluate_watermark_system(
         - ssim: 载体图像与含水印图像的SSIM
         - nc: 原始水印与提取水印的NC
         - ber: 原始水印与提取水印的BER
+        - wm_ssim: 原始水印与提取水印的SSIM
     """
     results = {
         'psnr': calculate_psnr(original_image, watermarked_image),
         'ssim': calculate_ssim(original_image, watermarked_image),
         'nc': calculate_nc(original_watermark, extracted_watermark),
-        'ber': calculate_ber(original_watermark, extracted_watermark)
+        'ber': calculate_ber(original_watermark, extracted_watermark),
+        'wm_ssim': calculate_ssim(original_watermark, extracted_watermark)
     }
     return results
 

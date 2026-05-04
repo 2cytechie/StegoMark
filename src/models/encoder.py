@@ -250,7 +250,7 @@ class WatermarkEncoder(nn.Module):
         
         ll_embedded = self.fusion_blocks['ll'](ll, wm_ll)
         # LL子带使用较低强度以保护画质，但仍受 JND 调节
-        ll_merged = ll + jnd_ll * 0.1 * (ll_embedded - ll) 
+        ll_merged = ll + jnd_ll * config.embedding_base_strength * (ll_embedded - ll) 
         fused_coeffs.append(ll_merged)
         
         # 处理Detail子带
@@ -274,7 +274,7 @@ class WatermarkEncoder(nn.Module):
             
             # 根据层级调整强度，外层更鲁棒但影响画质，内层更隐蔽
             level_factor = 1.0 if level_idx == 1 else 0.8
-            current_strength = jnd_subband * level_factor
+            current_strength = jnd_subband * level_factor * config.embedding_base_strength
             
             lh_merged = lh + current_strength * (lh_embedded - lh)
             hl_merged = hl + current_strength * (hl_embedded - hl)
@@ -309,8 +309,8 @@ class WatermarkEncoder(nn.Module):
         radius_mask = (radius >= config.dft_radius_min) & (radius <= config.dft_radius_max)
         radius_mask = radius_mask.float().unsqueeze(0).unsqueeze(0)
         
-        # 合并 DWT 融合结果
-        mag_merged = mag + jnd_fft * radius_mask * 0.5 * (mag_embedded - mag)
+        # 合并 FFT 幅度特征，嵌入强度与 embedding_base_strength 保持比例
+        mag_merged = mag + jnd_fft * radius_mask * (config.embedding_base_strength * 5) * (mag_embedded - mag)
         
         # 逆 FFT 重构
         feat_fft_reconstructed = self.ifft(mag_merged, phase)
@@ -324,9 +324,8 @@ class WatermarkEncoder(nn.Module):
         # 后处理
         residual = self.post_conv(feat_final)
         
-        # 残差学习 - 自适应残差强度也受 JND 调节
-        # 这里的 0.1 是基础残差强度，jnd_mask 控制局部变化
-        watermarked = torch.clamp(block + torch.tanh(residual) * 0.1 * jnd_mask, 0, 1)
+        # 基于 embedding_base_strength 的自适应残差，JND调节局部强度
+        watermarked = torch.clamp(block + torch.tanh(residual) * config.embedding_base_strength * jnd_mask, 0, 1)
         
         return watermarked
     

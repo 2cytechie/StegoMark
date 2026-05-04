@@ -56,11 +56,12 @@ class Trainer:
             weight_decay=args.weight_decay
         )
         
-        # 学习率调度器
-        self.scheduler = optim.lr_scheduler.StepLR(
+        # 学习率调度器：使用余弦退火
+        self.scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
             self.optimizer,
-            step_size=args.lr_step,
-            gamma=args.lr_gamma
+            T_0=args.lr_cycle_length,
+            T_mult=1,
+            eta_min=args.lr_min
         )
         
         # 数据加载
@@ -169,6 +170,18 @@ class Trainer:
         # 简单模拟：将图像顶部 1/4 视为 ECC 关键区域
         mask[:, :, :h//4, :] = 1.0
         return mask
+    
+    def _get_current_embedding_strength(self, epoch):
+        """获取当前 epoch 的嵌入强度（根据渐进式计划）"""
+        schedule = config.embedding_strength_schedule
+        # 找到小于等于当前 epoch 的最大 key，使用对应的强度
+        current_strength = config.embedding_base_strength
+        sorted_epochs = sorted(schedule.keys(), reverse=True)
+        for e in sorted_epochs:
+            if epoch >= e:
+                current_strength = schedule[e]
+                break
+        return current_strength
     
     def train_epoch(self, epoch):
         """训练一个epoch"""
@@ -304,10 +317,14 @@ class Trainer:
         print(f"实验目录: {self.exp_dir}")
         
         for epoch in range(self.start_epoch, self.args.num_epochs):
+            # 动态设置嵌入强度
+            current_strength = self._get_current_embedding_strength(epoch)
+            self.model.set_embedding_strength(current_strength)
+            
             print(f"\n{'='*50}")
             print(f"Epoch {epoch+1}/{self.args.num_epochs}")
             print(f"学习率: {self.optimizer.param_groups[0]['lr']:.6f}")
-            print(f"嵌入强度: {self.model.get_embedding_strength():.4f}")
+            print(f"嵌入强度: {current_strength:.4f}")
             print(f"{'='*50}")
             
             # 训练
@@ -369,8 +386,8 @@ def parse_args():
     parser.add_argument('--batch_size', type=int, default=config.batch_size)
     parser.add_argument('--lr', type=float, default=config.learning_rate)
     parser.add_argument('--weight_decay', type=float, default=config.weight_decay)
-    parser.add_argument('--lr_step', type=int, default=config.lr_step)
-    parser.add_argument('--lr_gamma', type=float, default=config.lr_gamma)
+    parser.add_argument('--lr_min', type=float, default=config.lr_min)
+    parser.add_argument('--lr_cycle_length', type=int, default=config.lr_cycle_length)
     parser.add_argument('--combined_attack', action='store_true', help='是否开启组合攻击训练模式')
 
     # 其他参数 - 使用 config 作为默认值

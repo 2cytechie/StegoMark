@@ -128,6 +128,10 @@ class WatermarkNet(nn.Module):
                 jnd_mask = self.encoder.jnd_net(image)
                 return jnd_mask.mean().item()
         return 0.5 # 默认参考值
+    
+    def set_embedding_strength(self, strength):
+        """动态设置嵌入强度（通过修改全局配置）"""
+        config.embedding_base_strength = strength
 
 
 def test_watermark_net():

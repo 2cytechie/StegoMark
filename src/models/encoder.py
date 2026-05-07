@@ -55,11 +55,11 @@ class JNDNetwork(nn.Module):
 class FrequencyFusionBlock(nn.Module):
     """频域融合块 - 将水印特征融合到DWT系数"""
     
-    def __init__(self, channels):
+    def __init__(self, channels, watermark_channels=1):
         super(FrequencyFusionBlock, self).__init__()
         # 水印特征提取
         self.watermark_encoder = nn.Sequential(
-            nn.Conv2d(3, channels, 3, padding=1),
+            nn.Conv2d(watermark_channels, channels, 3, padding=1),
             nn.BatchNorm2d(channels),
             nn.ReLU(inplace=True),
             ResidualBlock(channels),
@@ -86,7 +86,7 @@ class FrequencyFusionBlock(nn.Module):
     def forward(self, dwt_coeff, watermark):
         """
         dwt_coeff: DWT系数 (B, C, H, W)
-        watermark: 水印图像 (B, 3, H, W)
+        watermark: 水印图像 (B, 1, H, W)
         返回: 融合后的系数 (B, C, H, W)
         """
         # 提取水印特征
@@ -113,7 +113,7 @@ class WatermarkEncoder(nn.Module):
     def __init__(
         self,
         image_channels: int = 3,
-        watermark_channels: int = 3,
+        watermark_channels: int = 1,
         hidden_dim: int = 64,
         wavelet: str = 'haar',
         levels: int = 2,  # 默认2级
@@ -146,13 +146,13 @@ class WatermarkEncoder(nn.Module):
         
         # 多级频域融合块
         self.fusion_blocks = nn.ModuleDict()
-        self.fusion_blocks['ll'] = FrequencyFusionBlock(hidden_dim)
+        self.fusion_blocks['ll'] = FrequencyFusionBlock(hidden_dim, watermark_channels)
         for i in range(1, levels + 1):
-            self.fusion_blocks[f'lh_{i}'] = FrequencyFusionBlock(hidden_dim)
-            self.fusion_blocks[f'hl_{i}'] = FrequencyFusionBlock(hidden_dim)
-            self.fusion_blocks[f'hh_{i}'] = FrequencyFusionBlock(hidden_dim)
+            self.fusion_blocks[f'lh_{i}'] = FrequencyFusionBlock(hidden_dim, watermark_channels)
+            self.fusion_blocks[f'hl_{i}'] = FrequencyFusionBlock(hidden_dim, watermark_channels)
+            self.fusion_blocks[f'hh_{i}'] = FrequencyFusionBlock(hidden_dim, watermark_channels)
         
-        self.fusion_blocks['fft'] = FrequencyFusionBlock(hidden_dim)
+        self.fusion_blocks['fft'] = FrequencyFusionBlock(hidden_dim, watermark_channels)
         
         # 后处理网络
         self.post_conv = nn.Sequential(
@@ -167,9 +167,9 @@ class WatermarkEncoder(nn.Module):
         
         # 水印增强网络 - 提高水印的鲁棒性
         self.watermark_enhance = nn.Sequential(
-            nn.Conv2d(3, 16, 3, padding=1),
+            nn.Conv2d(watermark_channels, 16, 3, padding=1),
             nn.ReLU(inplace=True),
-            nn.Conv2d(16, 3, 3, padding=1),
+            nn.Conv2d(16, watermark_channels, 3, padding=1),
             nn.Tanh()
         )
     
@@ -223,7 +223,7 @@ class WatermarkEncoder(nn.Module):
         
         输入: 
             block: 图像块 (B, C, block_size, block_size)
-            watermark: 水印图像 (B, 3, H, W)
+            watermark: 水印图像 (B, 1, H, W)
             jnd_mask: JND 掩膜块 (B, 1, block_size, block_size)
         输出: 含水印的块
         """
@@ -388,10 +388,10 @@ class WatermarkEncoder(nn.Module):
         将 64x64 的水印平铺填充到目标尺寸 (H, W)
         
         输入: 
-            watermark: (B, 3, 64, 64)
+            watermark: (B, 1, 64, 64)
             target_size: (H, W)
         输出: 
-            tiled_watermark: (B, 3, H, W)
+            tiled_watermark: (B, 1, H, W)
         """
         b, c, h, w = watermark.shape
         target_h, target_w = target_size
@@ -410,7 +410,7 @@ class WatermarkEncoder(nn.Module):
         
         输入:
             image: 载体图像 (B, 3, H, W)
-            watermark: 水印图像 (B, 3, 64, 64)
+            watermark: 水印图像 (B, 1, 64, 64)
             return_jnd: 是否返回 JND 掩膜
         输出:
             watermarked_image: 含水印图像 (B, 3, H, W)
@@ -440,7 +440,7 @@ def test_encoder():
     
     # 测试数据
     image = torch.randn(2, 3, 256, 256)
-    watermark = torch.randn(2, 3, 64, 64)
+    watermark = torch.randn(2, 1, 64, 64)
     
     with torch.no_grad():
         # 全图平铺嵌入

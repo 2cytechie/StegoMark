@@ -8,6 +8,7 @@ StegoMark 盲水印系统演示脚本
 import os
 import sys
 import torch
+import torch.nn.functional as F
 import argparse
 from PIL import Image
 import torchvision.transforms as transforms
@@ -21,6 +22,46 @@ from src.utils.visualizer import save_comparison
 from src.utils.metrics import evaluate_watermark_system, calculate_psnr, calculate_nc
 from src.config import config
 from src.data import WatermarkDataset
+
+
+def pad_to_multiple(tensor, multiple=64, mode='reflect'):
+    """
+    将图像张量填充到指定倍数的尺寸
+    
+    输入:
+        tensor: (B, C, H, W)
+        multiple: 填充到的倍数
+        mode: 填充模式 ('reflect', 'replicate', 'constant')
+    返回:
+        padded: 填充后的张量
+        original_size: 原始尺寸 (H, W)
+    """
+    b, c, h, w = tensor.shape
+    pad_h = (multiple - h % multiple) % multiple
+    pad_w = (multiple - w % multiple) % multiple
+    
+    if pad_h == 0 and pad_w == 0:
+        return tensor, (h, w)
+    
+    # 填充: (左, 右, 上, 下)
+    padding = (0, pad_w, 0, pad_h)
+    padded = F.pad(tensor, padding, mode=mode)
+    
+    return padded, (h, w)
+
+
+def crop_to_original(tensor, original_size):
+    """
+    将填充后的张量裁剪回原始尺寸
+    
+    输入:
+        tensor: (B, C, H_padded, W_padded)
+        original_size: (H, W)
+    返回:
+        cropped: (B, C, H, W)
+    """
+    h, w = original_size
+    return tensor[:, :, :h, :w]
 
 
 def demo_embed_extract(dataset, checkpoint_path=None):
@@ -49,11 +90,13 @@ def demo_embed_extract(dataset, checkpoint_path=None):
         print(f"加载模型: {checkpoint_path}")
         extractor = WatermarkExtractor(checkpoint_path, device=str(device))
         model = extractor.model
+        if extractor.checkpoint_epoch > 0:
+            print(f"模型训练次数: {extractor.checkpoint_epoch} epochs")
     else:
         print(f"警告: 未找到模型文件 {checkpoint_path}，创建新模型（未训练）")
         model = WatermarkNet(
             image_channels=3,
-            watermark_channels=3,
+            watermark_channels=1,
             hidden_dim=config.hidden_dim,
             block_size=config.watermark_size,
             overlap=config.overlap
@@ -71,21 +114,25 @@ def demo_embed_extract(dataset, checkpoint_path=None):
     print(f"\n图像尺寸: {image_tensor.shape}")
     print(f"水印尺寸: {watermark_tensor.shape}")
     
+    # 将图像填充到64的倍数（确保解码器unfold能覆盖所有像素）
+    image_padded, original_size = pad_to_multiple(image_tensor, multiple=64)
+    if original_size != (image_padded.shape[2], image_padded.shape[3]):
+        print(f"    - 图像尺寸不是64的倍数，从 {original_size} 填充到 ({image_padded.shape[2]}, {image_padded.shape[3]})")
+    
     # 嵌入水印 - 编码器内部进行分块处理
     print("\n[1] 嵌入水印...")
     print(f"    - 将图像分块 {config.watermark_size}x{config.watermark_size} 处理")
     print("    - 在每个块中进行DWT分解和水印嵌入")
-    print("    - 通过平滑融合技术拼回原图")
     with torch.no_grad():
-        watermarked = model.encode(image_tensor, watermark_tensor)
+        watermarked_padded = model.encode(image_padded, watermark_tensor)
     
-    # 提取水印 - 解码器内部进行分块处理
+    # 将含水印图像裁剪回原始尺寸（用于显示和保存）
+    watermarked = crop_to_original(watermarked_padded, original_size)
+    
+    # 提取水印（使用填充后的完整图像，确保所有像素都被unfold覆盖）
     print("[2] 提取水印...")
-    print(f"    - 将含水印图像分块 {config.watermark_size}x{config.watermark_size} 处理")
-    print("    - 从每个块中提取水印")
-    print("    - 选择置信度最高的水印")
     with torch.no_grad():
-        extracted_wm, confidence = model.decode(watermarked)
+        extracted_wm, confidence = model.decode(watermarked_padded)
     
     print(f"    - 提取水印尺寸: {extracted_wm.shape}")
     print(f"    - 置信度: {confidence.item():.4f}")
@@ -99,7 +146,7 @@ def demo_embed_extract(dataset, checkpoint_path=None):
         align_corners=False
     )
     
-    # 计算指标
+    # 计算指标（使用裁剪回原始尺寸的含水印图像进行PSNR/SSIM评估）
     print("[3] 计算评估指标...")
     metrics = evaluate_watermark_system(
         image_tensor, watermarked, watermark_tensor_resized, extracted_wm
@@ -126,17 +173,22 @@ def demo_embed_extract(dataset, checkpoint_path=None):
     save_comparison(
         original_image=image_tensor, watermarked_image=watermarked,
         original_watermark=watermark_tensor, extracted_watermark=extracted_wm,
-        save_path=comparison_path, metrics=metrics
+        save_path=comparison_path, metrics=metrics,
+        confidence=confidence.item()
     )
     
     # 保存单独的图片
-    def save_tensor(tensor, path):
+    def save_tensor(tensor, path, mode='RGB'):
         img = tensor.squeeze(0).cpu()
-        img = transforms.ToPILImage()(img)
+        if mode == 'L' and img.dim() == 3 and img.shape[0] == 1:
+            # 单通道灰度图
+            img = transforms.ToPILImage()(img)
+        else:
+            img = transforms.ToPILImage()(img)
         img.save(path)
     
-    save_tensor(watermarked, os.path.join(output_dir, 'watermarked.png'))
-    save_tensor(extracted_wm, os.path.join(output_dir, 'extracted_watermark.png'))
+    save_tensor(watermarked, os.path.join(output_dir, 'watermarked.png'), mode='RGB')
+    save_tensor(extracted_wm, os.path.join(output_dir, 'extracted_watermark.png'), mode='L')
     
     print(f"\n结果已保存到 {output_dir}/ 目录")
     print(f"  - comparison.png: 对比图")
@@ -159,11 +211,13 @@ def demo_robustness(data_loader, checkpoint_path=None):
         print(f"加载模型: {checkpoint_path}")
         extractor = WatermarkExtractor(checkpoint_path, device=str(device))
         model = extractor.model
+        if extractor.checkpoint_epoch > 0:
+            print(f"模型训练次数: {extractor.checkpoint_epoch} epochs")
     else:
         print(f"警告: 未找到模型文件 {checkpoint_path}，创建新模型（未训练）")
         model = WatermarkNet(
             image_channels=3,
-            watermark_channels=3,
+            watermark_channels=1,
             hidden_dim=config.hidden_dim,
             block_size=config.watermark_size,
             overlap=config.overlap
@@ -182,10 +236,18 @@ def demo_robustness(data_loader, checkpoint_path=None):
     print(f"\n图像尺寸: {image_tensor.shape}")
     print(f"水印尺寸: {watermark_tensor.shape}")
     
+    # 将图像填充到64的倍数
+    image_padded, original_size = pad_to_multiple(image_tensor, multiple=64)
+    if original_size != (image_padded.shape[2], image_padded.shape[3]):
+        print(f"    - 图像尺寸不是64的倍数，从 {original_size} 填充到 ({image_padded.shape[2]}, {image_padded.shape[3]})")
+    
     # 嵌入水印
     print("\n嵌入水印...")
     with torch.no_grad():
-        watermarked = model.encode(image_tensor, watermark_tensor)
+        watermarked_padded = model.encode(image_padded, watermark_tensor)
+    
+    # 裁剪回原始尺寸（用于PSNR评估和显示）
+    watermarked = crop_to_original(watermarked_padded, original_size)
     
     # 测试各种攻击
     from src.models import AttackSimulator
@@ -204,12 +266,11 @@ def demo_robustness(data_loader, checkpoint_path=None):
     print("\n攻击类型          PSNR(dB)    NC        WM-SSIM")
     print("-" * 50)
     
-    # 先提取一次水印以获取尺寸
+    # 先提取一次水印以获取尺寸（使用填充后的完整图像）
     with torch.no_grad():
-        sample_extracted, _ = model.decode(watermarked)
+        sample_extracted, _ = model.decode(watermarked_padded)
     
     # 调整原始水印尺寸以匹配提取的水印尺寸
-    import torch.nn.functional as F
     watermark_tensor_resized = F.interpolate(
         watermark_tensor,
         size=(sample_extracted.shape[2], sample_extracted.shape[3]),
@@ -223,12 +284,14 @@ def demo_robustness(data_loader, checkpoint_path=None):
     
     results = []
     for name, attack_fn in attacks.items():
-        # 应用攻击
-        attacked = attack_fn(watermarked)
+        # 对填充后的含水印图像应用攻击
+        attacked_padded = attack_fn(watermarked_padded)
+        # 裁剪回原始尺寸（用于PSNR评估）
+        attacked = crop_to_original(attacked_padded, original_size)
         
-        # 提取水印
+        # 提取水印（使用填充后的攻击图像，确保解码完整覆盖）
         with torch.no_grad():
-            extracted, _ = model.decode(attacked)
+            extracted, _ = model.decode(attacked_padded)
         
         # 计算指标
         from src.utils.metrics import calculate_ssim

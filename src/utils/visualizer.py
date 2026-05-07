@@ -27,7 +27,8 @@ def save_comparison(
     original_watermark,
     extracted_watermark,
     save_path,
-    metrics=None
+    metrics=None,
+    confidence=None
 ):
     """
     保存对比图
@@ -39,8 +40,9 @@ def save_comparison(
         extracted_watermark: 提取的水印
         save_path: 保存路径
         metrics: 评估指标字典
+        confidence: 置信度分数 (可选)
     """
-    fig, axes = plt.subplots(2, 2, figsize=(12, 12))
+    fig, axes = plt.subplots(2, 3, figsize=(18, 12))
     
     # 原始图像
     axes[0, 0].imshow(tensor_to_image(original_image))
@@ -54,6 +56,18 @@ def save_comparison(
         title += f"\nPSNR: {metrics.get('psnr', 0):.2f} dB, SSIM: {metrics.get('ssim', 0):.4f}"
     axes[0, 1].set_title(title)
     axes[0, 1].axis('off')
+    
+    # 残差图（显示嵌入差异）
+    orig_img = tensor_to_image(original_image).astype(np.float32)
+    wm_img = tensor_to_image(watermarked_image).astype(np.float32)
+    residual = np.abs(orig_img - wm_img)
+    # 多通道取平均转为单通道灰度
+    if residual.ndim == 3 and residual.shape[2] > 1:
+        residual = residual.mean(axis=2)
+    residual = (residual - residual.min()) / (residual.max() - residual.min() + 1e-8)
+    axes[0, 2].imshow(residual, cmap='hot')
+    axes[0, 2].set_title('Embedding Residual (Heatmap)')
+    axes[0, 2].axis('off')
     
     # 原始水印
     axes[1, 0].imshow(tensor_to_image(original_watermark))
@@ -71,8 +85,25 @@ def save_comparison(
         title += f"\nNC: {nc:.4f}, BER: {ber:.4f}"
         if wm_ssim is not None:
             title += f", SSIM: {wm_ssim:.4f}"
+    if confidence is not None:
+        title += f"\nConfidence: {confidence:.4f}"
     axes[1, 1].set_title(title)
     axes[1, 1].axis('off')
+    
+    # 水印差异图
+    orig_wm = tensor_to_image(original_watermark).astype(np.float32)
+    ext_wm = tensor_to_image(extracted_watermark).astype(np.float32)
+    # 处理通道维度，统一为2D
+    if orig_wm.ndim == 3 and orig_wm.shape[2] == 1:
+        orig_wm = orig_wm[:, :, 0]
+    if ext_wm.ndim == 3 and ext_wm.shape[2] == 1:
+        ext_wm = ext_wm[:, :, 0]
+    wm_diff = np.abs(orig_wm - ext_wm)
+    wm_diff = (wm_diff - wm_diff.min()) / (wm_diff.max() - wm_diff.min() + 1e-8)
+    im = axes[1, 2].imshow(wm_diff, cmap='viridis', vmin=0, vmax=1)
+    axes[1, 2].set_title('Watermark Difference Map')
+    axes[1, 2].axis('off')
+    plt.colorbar(im, ax=axes[1, 2], fraction=0.046, pad=0.04)
     
     plt.tight_layout()
     plt.savefig(save_path, dpi=150, bbox_inches='tight')

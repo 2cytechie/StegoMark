@@ -144,6 +144,7 @@ class Trainer:
             'optimizer_state_dict': self.optimizer.state_dict(),
             'scheduler_state_dict': self.scheduler.state_dict(),
             'best_psnr': self.best_psnr,
+            'embedding_strength': config.embedding_base_strength,
             'args': self.args
         }
 

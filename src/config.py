@@ -35,11 +35,12 @@ class Config:
     # 图像尺寸
     image_size: int = 150
     watermark_size: int = 64
+    watermark_channels: int = 1     # 水印通道数（1=灰度，3=RGB）
     overlap: int = 0            # 分块重叠区域
     
     # 训练参数
     batch_size: int = 4
-    num_epochs: int = 100            # 更多训练轮数以同时提升画质和鲁棒性
+    num_epochs: int = 80            # 充分训练，确保水印提取质量收敛
     learning_rate: float = 1e-4
     lr_min: float = 1e-5            # 余弦退火最低学习率
     lr_cycle_length: int = 30       # 余弦退火周期长度
@@ -53,7 +54,7 @@ class Config:
     # 渐进式嵌入强度安排 (epoch: strength)
     # 前半段低强度保画质，后半段逐步提升鲁棒性
     embedding_strength_schedule: dict = None
-                                           # 推荐范围: [0.05, 0.10]
+                                           # 推荐范围: [0.05, 0.15]
     
     # DFT参数
     dft_radius_min: float = 0.1     # DFT 嵌入半径最小值 (归一化 0-1)
@@ -61,7 +62,7 @@ class Config:
     
     # 损失权重
     lambda_image: float = 1.0       # 图像失真损失权重 (适度控制画质)
-    lambda_watermark: float = 1.0   # 水印提取损失权重 (与图像损失同等重要)
+    lambda_watermark: float = 1.5   # 水印提取损失权重 (加大以提升水印质量)
     lambda_sync: float = 0.5        # 同步损失权重 (提升攻击鲁棒性)
     lambda_confidence: float = 0.3  # 置信度损失权重 (帮助解码器检测水印)
     lambda_perceptual: float = 0.8  # 感知损失权重 (大幅提升SSIM)
@@ -87,9 +88,11 @@ class Config:
         os.makedirs(self.output_dir, exist_ok=True)
         if self.embedding_strength_schedule is None:
             self.embedding_strength_schedule = {
-                0: 0.03,
+                0: 0.04,
                 15: 0.06,
-                35: 0.08
+                30: 0.08,
+                50: 0.10,
+                65: 0.12
             }
 
 

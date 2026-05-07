@@ -38,10 +38,17 @@ class PerceptualLoss(nn.Module):
     def forward(self, pred, target):
         """
         计算感知损失
+        支持单通道输入（自动复制为3通道送入VGG）
         """
         # 确保输入范围在[0, 1]
         pred = torch.clamp(pred, 0, 1)
         target = torch.clamp(target, 0, 1)
+        
+        # 如果是单通道，复制为3通道
+        if pred.shape[1] == 1:
+            pred = pred.repeat(1, 3, 1, 1)
+        if target.shape[1] == 1:
+            target = target.repeat(1, 3, 1, 1)
         
         loss = 0.0
         x = pred
@@ -273,19 +280,19 @@ class ContrastiveLoss(nn.Module):
 
 def test_losses():
     """测试损失函数"""
-    # 创建测试数据
+    # 测试数据
     batch_size = 2
     original_image = torch.rand(batch_size, 3, 64, 64)
     watermarked_image = original_image + torch.randn(batch_size, 3, 64, 64) * 0.05
     watermarked_image = torch.clamp(watermarked_image, 0, 1)
     
-    original_watermark = torch.rand(batch_size, 3, 64, 64)
-    extracted_watermark = original_watermark + torch.randn(batch_size, 3, 64, 64) * 0.1
+    original_watermark = torch.rand(batch_size, 1, 64, 64)
+    extracted_watermark = original_watermark + torch.randn(batch_size, 1, 64, 64) * 0.1
     extracted_watermark = torch.clamp(extracted_watermark, 0, 1)
     
     confidence = torch.rand(batch_size, 1)
     theta = torch.randn(batch_size, 2, 3)
-    ecc_mask = torch.ones(batch_size, 3, 64, 64)
+    ecc_mask = torch.ones(batch_size, 1, 64, 64)
     
     print("测试损失函数:")
     

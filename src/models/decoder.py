@@ -96,7 +96,7 @@ class WatermarkDecoder(nn.Module):
     def __init__(
         self,
         image_channels: int = 3,
-        watermark_channels: int = 3,
+        watermark_channels: int = 1,
         hidden_dim: int = 64,
         wavelet: str = 'haar',
         levels: int = 2,  # 默认2级
@@ -147,7 +147,7 @@ class WatermarkDecoder(nn.Module):
             ConvBlock(hidden_dim, hidden_dim),
         )
         
-        # 水印重建网络 - 输出64x64的水印
+        # 水印重建网络 - 输出64x64的灰度水印
         self.decoder = nn.Sequential(
             ConvBlock(hidden_dim, hidden_dim),
             ConvBlock(hidden_dim, hidden_dim // 2),
@@ -272,7 +272,7 @@ class WatermarkDecoder(nn.Module):
         从单个块中提取水印 (多级频域特征)
         
         输入: block (B, C, 64, 64)
-        输出: watermark (B, 3, 64, 64), confidence (B, 1)
+        输出: watermark (B, 1, 64, 64), confidence (B, 1)
         """
         b, c, h, w = block.shape
         
@@ -354,7 +354,7 @@ class WatermarkDecoder(nn.Module):
             watermarked_image: 含水印图像 (B, 3, H, W)
             return_all_blocks: (已弃用，仅为兼容)
         输出:
-            extracted_watermark: 提取出的 64x64 水印 (B, 3, 64, 64)
+            extracted_watermark: 提取出的 64x64 灰度水印 (B, 1, 64, 64)
             confidence: 平均置信度分数 (B, 1)
         """
         # 步骤1: 对全图进行连续解码提取
@@ -373,7 +373,7 @@ class MultiScaleDecoder(nn.Module):
     def __init__(
         self,
         image_channels: int = 3,
-        watermark_channels: int = 3,
+        watermark_channels: int = 1,
         hidden_dim: int = 64,
         levels: int = 1,
         num_scales: int = 3,
@@ -455,11 +455,11 @@ def test_decoder():
         extracted_wm, confidence = decoder(image)
     
     print(f"\n推理模式:")
-    print(f"提取水印形状: {extracted_wm.shape}")  # 应该是 (B, 3, 64, 64)
+    print(f"提取水印形状: {extracted_wm.shape}")  # 应该是 (B, 1, 64, 64)
     print(f"平均置信度: {confidence.mean().item():.4f}")
     
     # 验证逆平铺逻辑
-    tiled_wm = torch.randn(2, 3, 256, 256)
+    tiled_wm = torch.randn(2, 1, 256, 256)
     merged_wm = decoder.merge_patches_to_64x64(tiled_wm)
     print(f"\n逆平铺验证:")
     print(f"平铺水印形状: {tiled_wm.shape}")

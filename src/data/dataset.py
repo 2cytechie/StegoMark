@@ -56,8 +56,11 @@ class WatermarkDataset(Dataset):
         # 计算新尺寸（取最大值）
         new_size = max(width, height)
         
-        # 创建白色背景的新图像
-        new_img = Image.new('RGB', (new_size, new_size), (255, 255, 255))
+        # 创建白色背景的新图像（自动适配原图模式）
+        if img.mode == 'L':
+            new_img = Image.new('L', (new_size, new_size), 255)
+        else:
+            new_img = Image.new('RGB', (new_size, new_size), (255, 255, 255))
         
         # 计算粘贴位置（居中）
         left = (new_size - width) // 2
@@ -163,11 +166,11 @@ class WatermarkDataset(Dataset):
         watermark_path = random.choice(self.watermark_files)
         watermark = Image.open(watermark_path)
 
-        # 转换水印为RGB（如果是调色板模式，先转RGBA避免警告）
+        # 转换水印为灰度图（L模式）
         if watermark.mode == 'P':
-            watermark = watermark.convert('RGBA').convert('RGB')
-        elif watermark.mode != 'RGB':
-            watermark = watermark.convert('RGB')
+            watermark = watermark.convert('RGBA')
+        # 转换为真正的灰度图
+        watermark = watermark.convert('L')
         
         # ========== 水印处理流程 ==========
         # 步骤1: 填充到1:1比例
@@ -181,7 +184,7 @@ class WatermarkDataset(Dataset):
         
         # 步骤3: 转换为tensor
         image = self._image_transform(image)
-        watermark = self._image_transform(watermark)
+        watermark = self._watermark_transform(watermark)
         
         return image, watermark
     
@@ -189,6 +192,13 @@ class WatermarkDataset(Dataset):
         """默认图像变换：转为tensor，保持原始尺寸"""
         transform = transforms.Compose([
             transforms.ToTensor(),  # 转为tensor [0, 1]
+        ])
+        return transform(img)
+    
+    def _watermark_transform(self, img: Image.Image) -> torch.Tensor:
+        """水印图像变换：转为单通道tensor"""
+        transform = transforms.Compose([
+            transforms.ToTensor(),  # 灰度图转为tensor (1, H, W)
         ])
         return transform(img)
 

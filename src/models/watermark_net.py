@@ -12,7 +12,7 @@ class WatermarkNet(nn.Module):
     def __init__(
         self,
         image_channels: int = 3,
-        watermark_channels: int = 3,
+        watermark_channels: int = 1,
         hidden_dim: int = config.hidden_dim,
         wavelet: str = 'haar',
         levels: int = config.dwt_level,
@@ -74,14 +74,14 @@ class WatermarkNet(nn.Module):
         
         输入:
             image: 载体图像 (B, 3, H, W)
-            watermark: 水印图像 (B, 3, H, W)
+            watermark: 水印图像 (B, 1, H, W)
             no_attack: 是否跳过攻击模拟
             combined_attack: 是否应用组合攻击
         
         输出:
             watermarked_image: 含水印图像 (B, 3, H, W)
             attacked_image: 攻击后的图像 (B, 3, H, W)
-            extracted_watermark: 提取的水印 (B, 3, H, W)
+            extracted_watermark: 提取的灰度水印 (B, 1, H, W)
             confidence: 置信度 (B, 1)
             theta: STN 变换矩阵
         """
@@ -149,7 +149,7 @@ def test_watermark_net():
     
     # 测试数据
     image = torch.randn(2, 3, 256, 256)  # 使用更大的图像测试分块
-    watermark = torch.randn(2, 3, 64, 64)
+    watermark = torch.randn(2, 1, 64, 64)
     
     # 训练模式
     net.train()

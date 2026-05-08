@@ -84,9 +84,13 @@ class WatermarkNet(nn.Module):
             extracted_watermark: 提取的灰度水印 (B, 1, H, W)
             confidence: 置信度 (B, 1)
             theta: STN 变换矩阵
+            jnd_mask: JND 掩膜 (B, 1, H, W) 用于正则化
         """
         # 编码：嵌入水印
         watermarked_image = self.encoder(image, watermark)
+        
+        # 获取 JND 掩膜用于正则化
+        jnd_mask = self.encoder.jnd_net(image)
         
         # 攻击模拟
         if no_attack:
@@ -104,7 +108,7 @@ class WatermarkNet(nn.Module):
         # 解码：提取水印
         extracted_watermark, confidence = self.decoder(rectified_image)
         
-        return watermarked_image, attacked_image, extracted_watermark, confidence, theta
+        return watermarked_image, attacked_image, extracted_watermark, confidence, theta, jnd_mask
     
     def encode(self, image, watermark):
         """仅编码（嵌入水印）"""
@@ -153,7 +157,7 @@ def test_watermark_net():
     
     # 训练模式
     net.train()
-    watermarked, attacked, extracted_wm, confidence, theta = net(image, watermark)
+    watermarked, attacked, extracted_wm, confidence, theta, jnd_mask = net(image, watermark)
     
     print("训练模式:")
     print(f"  输入图像: {image.shape}")
@@ -164,6 +168,7 @@ def test_watermark_net():
     print(f"  置信度: {confidence.shape}")
     if theta is not None:
         print(f"  STN 变换矩阵: {theta.shape}")
+    print(f"  JND 掩膜均值: {jnd_mask.mean().item():.4f}")
     print(f"  嵌入强度 (平均): {net.get_embedding_strength(image):.4f}")
     
     # 计算图像失真
@@ -174,7 +179,7 @@ def test_watermark_net():
     # 评估模式
     net.eval()
     with torch.no_grad():
-        watermarked, attacked, extracted_wm, confidence, theta = net(image, watermark, no_attack=True)
+        watermarked, attacked, extracted_wm, confidence, theta, _ = net(image, watermark, no_attack=True)
     
     print("\n评估模式 (无攻击):")
     print(f"  置信度: {confidence.mean().item():.4f}")

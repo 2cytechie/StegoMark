@@ -46,8 +46,10 @@ class Trainer:
             lambda_perceptual=args.lambda_perceptual,
             lambda_stn=args.lambda_stn,
             lambda_ecc=args.lambda_ecc,
+            lambda_jnd=args.lambda_jnd,
+            jnd_target_mean=args.jnd_target_mean,
             use_perceptual=args.use_perceptual
-        )
+        ).to(self.device)
         
         # 优化器
         self.optimizer = optim.Adam(
@@ -200,16 +202,15 @@ class Trainer:
             
             # 前向传播 - 有水印样本
             # 根据 epoch 或参数决定是否开启组合攻击
-            # 修复组合攻击判断中的epochs变量名错误，应使用num_epochs
             combined = self.args.combined_attack or (epoch > self.args.num_epochs // 2)
-            watermarked, attacked, extracted_wm, confidence, theta = self.model(
+            watermarked, attacked, extracted_wm, confidence, theta, jnd_mask = self.model(
                 images, watermarks, combined_attack=combined
             )
             
             # 计算损失
             loss, loss_dict = self.criterion(
                 images, watermarked, watermarks, extracted_wm, confidence, 
-                theta=theta, ecc_mask=ecc_mask
+                theta=theta, ecc_mask=ecc_mask, jnd_mask=jnd_mask
             )
             
             # 反向传播
@@ -282,7 +283,7 @@ class Trainer:
                 watermarks = watermarks.to(self.device)
                 
                 # 前向传播（无攻击）
-                watermarked, _, extracted_wm, confidence, _ = self.model(
+                watermarked, _, extracted_wm, confidence, _, _ = self.model(
                     images, watermarks, no_attack=True
                 )
                 
@@ -380,7 +381,9 @@ def parse_args():
     parser.add_argument('--lambda_perceptual', type=float, default=config.lambda_perceptual)
     parser.add_argument('--lambda_stn', type=float, default=config.lambda_stn)
     parser.add_argument('--lambda_ecc', type=float, default=config.lambda_ecc)
-    parser.add_argument('--use_perceptual', action='store_true')
+    parser.add_argument('--lambda_jnd', type=float, default=config.lambda_jnd)
+    parser.add_argument('--jnd_target_mean', type=float, default=config.jnd_target_mean)
+    parser.add_argument('--use_perceptual', action='store_true', default=config.use_perceptual)
 
     # 训练参数 - 使用 config 作为默认值
     parser.add_argument('--num_epochs', type=int, default=config.num_epochs)

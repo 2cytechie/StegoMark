@@ -120,6 +120,8 @@ class WatermarkLoss(nn.Module):
         lambda_perceptual=0.1,
         lambda_stn=0.01,
         lambda_ecc=0.5,
+        lambda_jnd=0.5,
+        jnd_target_mean=0.3,
         use_perceptual=True
     ):
         super(WatermarkLoss, self).__init__()
@@ -131,6 +133,8 @@ class WatermarkLoss(nn.Module):
         self.lambda_perceptual = lambda_perceptual
         self.lambda_stn = lambda_stn
         self.lambda_ecc = lambda_ecc
+        self.lambda_jnd = lambda_jnd
+        self.jnd_target_mean = jnd_target_mean
         self.use_perceptual = use_perceptual
         
         # MSE损失
@@ -155,6 +159,7 @@ class WatermarkLoss(nn.Module):
         confidence,
         theta=None,
         ecc_mask=None,
+        jnd_mask=None,
         no_attack=False
     ):
         """
@@ -168,6 +173,7 @@ class WatermarkLoss(nn.Module):
             confidence: 置信度预测
             theta: STN 变换矩阵
             ecc_mask: ECC 位掩码
+            jnd_mask: JND 掩膜 (B, 1, H, W)，用于正则化
             no_attack: 是否没有攻击
         """
         loss_dict = {}
@@ -225,6 +231,16 @@ class WatermarkLoss(nn.Module):
         loss_ecc = self.ecc_loss(extracted_watermark, original_watermark, ecc_mask)
         loss_dict['ecc'] = loss_ecc.item()
         
+        # 8. JND 稀疏性正则化 —— 惩罚过度饱和的 JND 掩膜
+        if jnd_mask is not None:
+            # 只惩罚超过目标均值的部分（ReLU），低于目标不惩罚
+            mean_activation = jnd_mask.mean()
+            loss_jnd = F.relu(mean_activation - self.jnd_target_mean)
+            loss_dict['jnd'] = loss_jnd.item()
+            loss_dict['jnd_mean'] = mean_activation.item()
+        else:
+            loss_jnd = 0.0
+        
         # 总损失
         total_loss = (
             self.lambda_image * loss_image +
@@ -233,7 +249,8 @@ class WatermarkLoss(nn.Module):
             self.lambda_confidence * loss_confidence +
             self.lambda_perceptual * loss_perceptual +
             self.lambda_stn * loss_stn +
-            self.lambda_ecc * loss_ecc
+            self.lambda_ecc * loss_ecc +
+            self.lambda_jnd * loss_jnd
         )
         
         loss_dict['total'] = total_loss.item()

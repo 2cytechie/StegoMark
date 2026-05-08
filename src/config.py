@@ -26,7 +26,7 @@ class Config:
     save_interval: int = 10         # 检查点保存间隔
     
     # 继续训练配置
-    resume_training: bool = True  # 是否开启继续训练
+    resume_training: bool = False  # 是否开启继续训练
     resume_checkpoint: str = "checkpoints/latest.pth"  # 继续训练的检查点文件路径
     
     # 设备
@@ -40,21 +40,23 @@ class Config:
     
     # 训练参数
     batch_size: int = 4
-    num_epochs: int = 80            # 充分训练，确保水印提取质量收敛
+    num_epochs: int = 80            # 充分训练
     learning_rate: float = 1e-4
     lr_min: float = 1e-5            # 余弦退火最低学习率
-    lr_cycle_length: int = 30       # 余弦退火周期长度
+    lr_cycle_length: int = 80       # 等于 total epochs，无重启震荡
     weight_decay: float = 1e-5
     hidden_dim: int = 128           # 隐藏层维度
     num_scales: int = 3             # 多尺度训练层数
     use_multiscale_decoder: bool = True  # 是否使用多尺度解码器
     
-    # 嵌入强度控制（核心参数：控制水印嵌入对原始图像的修改幅度）
-    embedding_base_strength: float = 0.08  # 基础嵌入强度，平衡画质与鲁棒性
+    # 嵌入强度控制（核心参数）
+    embedding_base_strength: float = 0.05  # 目标强度，平衡 PSNR 与可提取性
     # 渐进式嵌入强度安排 (epoch: strength)
-    # 前半段低强度保画质，后半段逐步提升鲁棒性
     embedding_strength_schedule: dict = None
-                                           # 推荐范围: [0.05, 0.15]
+    
+    # JND 网络正则化参数（已禁用——惩罚会压制有效嵌入强度）
+    lambda_jnd: float = 0.0               # 不使用 JND 惩罚
+    jnd_target_mean: float = 0.3
     
     # DFT参数
     dft_radius_min: float = 0.1     # DFT 嵌入半径最小值 (归一化 0-1)
@@ -62,12 +64,13 @@ class Config:
     
     # 损失权重
     lambda_image: float = 1.0       # 图像失真损失权重 (适度控制画质)
-    lambda_watermark: float = 1.5   # 水印提取损失权重 (加大以提升水印质量)
+    lambda_watermark: float = 1.2   # 水印提取损失权重 (微微增强)
     lambda_sync: float = 0.5        # 同步损失权重 (提升攻击鲁棒性)
     lambda_confidence: float = 0.3  # 置信度损失权重 (帮助解码器检测水印)
     lambda_perceptual: float = 0.8  # 感知损失权重 (大幅提升SSIM)
     lambda_stn: float = 0.01        # STN 对齐损失权重
     lambda_ecc: float = 0.2         # ECC 引导损失权重
+    use_perceptual: bool = True     # 是否启用感知损失
     
     # DWT参数
     dwt_wavelet: str = "haar"       # 小波基
@@ -88,11 +91,8 @@ class Config:
         os.makedirs(self.output_dir, exist_ok=True)
         if self.embedding_strength_schedule is None:
             self.embedding_strength_schedule = {
-                0: 0.04,
-                15: 0.06,
-                30: 0.08,
-                50: 0.10,
-                65: 0.12
+                0:  0.04,    # 低强度 (40 epochs) 打基础
+                40: 0.05,    # 目标强度 (40 epochs)
             }
 
 

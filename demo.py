@@ -354,7 +354,8 @@ def main():
         image_dir=config.test_image_dir,
         watermark_dir=config.test_watermark_dir,
         image_size=None,
-        watermark_size=config.watermark_size
+        watermark_size=config.watermark_size,
+        enable_augmentation=False
     )
 
     if args.mode in ['embed', 'all']:

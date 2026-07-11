@@ -85,6 +85,8 @@ class Trainer:
             self._load_checkpoint(resume_path)
         elif config.resume_training:
             print(f"警告: 未找到检查点文件 {resume_path}，将从头开始训练")
+        else:
+            print("从头开始训练（resume_training=False），未加载任何检查点")
     
     def _create_dataloaders(self):
         """创建数据加载器"""

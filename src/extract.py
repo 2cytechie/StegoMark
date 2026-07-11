@@ -111,16 +111,16 @@ class WatermarkExtractor:
         
         # 变换
         if is_watermark:
-            # 水印图片：Resize并平铺填充到 64x64
+            # 水印图片：Resize并平铺填充到水印尺寸
             transform = transforms.Compose([
                 transforms.ToTensor(),  # 灰度图转为 (1, H, W)
-                ResizeAndTile(64),
+                ResizeAndTile(config.watermark_size),
             ])
         else:
-            # 载体图片：Resize到 64 的倍数以适配 DWT
+            # 载体图片：Resize到 watermark_size 的倍数以适配模型
             transform = transforms.Compose([
                 transforms.ToTensor(),
-                ResizeMultipleOf(64),
+                ResizeMultipleOf(config.watermark_size),
             ])
         
         return transform(image).unsqueeze(0)

@@ -16,12 +16,14 @@ class WatermarkDataset(Dataset):
         image_dir: str,
         watermark_dir: str,
         image_size: int = 256,
-        watermark_size: int = 64
+        watermark_size: int = 64,
+        enable_augmentation: bool = False
     ):
         self.image_dir = image_dir
         self.watermark_dir = watermark_dir
         self.image_size = image_size
         self.watermark_size = watermark_size
+        self.enable_augmentation = enable_augmentation
         
         # 获取图像文件列表
         self.image_files = self._get_image_files(image_dir)
@@ -160,7 +162,8 @@ class WatermarkDataset(Dataset):
         target_w, target_h = image.size  # 获取目标尺寸
         
         # 数据增强（在PIL阶段进行）
-        image = self._augment_image(image)
+        if self.enable_augmentation:
+            image = self._augment_image(image)
         
         # 随机选择水印
         watermark_path = random.choice(self.watermark_files)

@@ -324,24 +324,19 @@ class WatermarkDecoder(nn.Module):
         
         return extracted_watermark, confidence
     
-    def merge_patches_to_64x64(self, tiled_watermark):
+    def merge_patches_to_watermark(self, tiled_watermark):
         """
-        将全图尺寸的平铺水印 (H, W) 压缩回单个 64x64 水印。
-        采用“逆平铺”策略：对所有 64x64 区域进行平均。
+        将全图尺寸的平铺水印 (H, W) 压缩回单个 watermark 图。
+        采用"逆平铺"策略：对所有 block_size 区域进行平均。
         """
         b, c, h, w = tiled_watermark.shape
         size = self.block_size
         
-        # 如果图像小于 64x64，直接插值
         if h < size or w < size:
             return F.interpolate(tiled_watermark, size=(size, size), mode='bilinear', align_corners=False)
             
-        # 使用 unfold 将大图切分为 64x64 的 Patch (不重叠)
-        # tiled_watermark: (B, C, H, W)
         patches = tiled_watermark.unfold(2, size, size).unfold(3, size, size)
-        # patches: (B, C, n_h, n_w, 64, 64)
         
-        # 对所有 Patch 取平均值 (B, C, 64, 64)
         final_wm = patches.mean(dim=(2, 3))
         
         return final_wm
@@ -361,8 +356,8 @@ class WatermarkDecoder(nn.Module):
         # extract_watermark_from_block 本身是全卷积的，支持任意尺寸
         tiled_watermark, confidence = self.extract_watermark_from_block(watermarked_image)
         
-        # 步骤2: 执行“逆平铺”融合，从全图中融合出最终的 64x64 水印
-        extracted_watermark = self.merge_patches_to_64x64(tiled_watermark)
+        # 步骤2: 执行"逆平铺"融合，从全图中融合出最终的水印
+        extracted_watermark = self.merge_patches_to_watermark(tiled_watermark)
         
         return extracted_watermark, confidence
 
@@ -376,9 +371,9 @@ class MultiScaleDecoder(nn.Module):
         watermark_channels: int = 1,
         hidden_dim: int = 64,
         levels: int = 1,
-        num_scales: int = 3,
-        block_size: int = 64,
-        overlap: int = 8
+        num_scales: int = config.num_scales,
+        block_size: int = config.watermark_size,
+        overlap: int = config.overlap
     ):
         super(MultiScaleDecoder, self).__init__()
         
@@ -460,7 +455,7 @@ def test_decoder():
     
     # 验证逆平铺逻辑
     tiled_wm = torch.randn(2, 1, 256, 256)
-    merged_wm = decoder.merge_patches_to_64x64(tiled_wm)
+    merged_wm = decoder.merge_patches_to_watermark(tiled_wm)
     print(f"\n逆平铺验证:")
     print(f"平铺水印形状: {tiled_wm.shape}")
     print(f"融合后水印形状: {merged_wm.shape}")

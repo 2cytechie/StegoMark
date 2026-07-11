@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>StegoMark 水印系统流程图</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: "Microsoft YaHei", "SimHei", "Noto Sans CJK SC", sans-serif;
+            background: linear-gradient(135deg, #f5f7fa 0%, #e4e8ec 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.1);
+            padding: 30px;
+        }
+        h1 {
+            text-align: center;
+            color: #1565C0;
+            font-size: 28px;
+            margin-bottom: 8px;
+        }
+        .subtitle {
+            text-align: center;
+            color: #666;
+            font-size: 14px;
+            margin-bottom: 30px;
+        }
+        #flowchart {
+            width: 100%;
+            height: auto;
+        }
+        .legend {
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+            margin-top: 20px;
+            flex-wrap: wrap;
+        }
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12px;
+            color: #555;
+        }
+        .legend-color {
+            width: 20px;
+            height: 14px;
+            border-radius: 3px;
+            border: 1px solid #ccc;
+        }
+        .export-btn {
+            display: block;
+            margin: 20px auto 0;
+            padding: 10px 30px;
+            background: #1565C0;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+            transition: background 0.3s;
+        }
+        .export-btn:hover {
+            background: #0D47A1;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>StegoMark 水印系统流程图</h1>
+        <p class="subtitle">Watermark Embedding-Attack-Extraction Pipeline</p>
+        
+        <svg id="flowchart" viewBox="0 0 1200 700" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+                <!-- 渐变定义 -->
+                <linearGradient id="gradInput" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" style="stop-color:#E3F2FD"/>
+                    <stop offset="100%" style="stop-color:#BBDEFB"/>
+                </linearGradient>
+                <linearGradient id="gradProcess" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" style="stop-color:#FFF3E0"/>
+                    <stop offset="100%" style="stop-color:#FFE0B2"/>
+                </linearGradient>
+                <linearGradient id="gradDWT" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" style="stop-color:#E8F5E9"/>
+                    <stop offset="100%" style="stop-color:#C8E6C9"/>
+                </linearGradient>
+                <linearGradient id="gradFFT" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" style="stop-color:#F3E5F5"/>
+                    <stop offset="100%" style="stop-color:#E1BEE7"/>
+                </linearGradient>
+                <linearGradient id="gradAttack" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" style="stop-color:#FFEBEE"/>
+                    <stop offset="100%" style="stop-color:#FFCDD2"/>
+                </linearGradient>
+                <linearGradient id="gradOutput" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" style="stop-color:#E0F7FA"/>
+                    <stop offset="100%" style="stop-color:#B2EBF2"/>
+                </linearGradient>
+                
+                <!-- 箭头标记 -->
+                <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+                    <polygon points="0 0, 10 3.5, 0 7" fill="#455A64"/>
+                </marker>
+                
+                <!-- 阴影滤镜 -->
+                <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+                    <feDropShadow dx="1" dy="2" stdDeviation="2" flood-opacity="0.15"/>
+                </filter>
+            </defs>
+            
+            <!-- 阶段标题 -->
+            <text x="200" y="40" text-anchor="middle" font-size="16" font-weight="bold" fill="#1976D2">① 编码阶段 (Embedding)</text>
+            <text x="600" y="40" text-anchor="middle" font-size="16" font-weight="bold" fill="#D32F2F">② 攻击阶段 (Attack)</text>
+            <text x="1000" y="40" text-anchor="middle" font-size="16" font-weight="bold" fill="#388E3C">③ 提取阶段 (Extraction)</text>
+            
+            <!-- ========== 编码阶段 ========== -->
+            <!-- 原始图像 -->
+            <rect x="50" y="60" width="100" height="50" rx="8" fill="url(#gradInput)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="100" y="82" text-anchor="middle" font-size="11" font-weight="bold" fill="#212121">原始图像</text>
+            <text x="100" y="98" text-anchor="middle" font-size="10" fill="#555">I_co</text>
+            
+            <!-- 水印信息 -->
+            <rect x="170" y="60" width="100" height="50" rx="8" fill="url(#gradInput)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="220" y="82" text-anchor="middle" font-size="11" font-weight="bold" fill="#212121">水印信息</text>
+            <text x="220" y="98" text-anchor="middle" font-size="10" fill="#555">M_in</text>
+            
+            <!-- JND网络 -->
+            <line x1="100" y1="110" x2="100" y2="130" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <rect x="50" y="135" width="100" height="45" rx="6" fill="url(#gradProcess)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="100" y="155" text-anchor="middle" font-size="10" fill="#212121">JND网络</text>
+            <text x="100" y="170" text-anchor="middle" font-size="9" fill="#666">自适应强度</text>
+            
+            <!-- 水印增强 -->
+            <line x1="220" y1="110" x2="220" y2="130" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <rect x="170" y="135" width="100" height="45" rx="6" fill="url(#gradProcess)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="220" y="155" text-anchor="middle" font-size="10" fill="#212121">水印增强</text>
+            <text x="220" y="170" text-anchor="middle" font-size="9" fill="#666">预处理</text>
+            
+            <!-- DWT分解 -->
+            <line x1="100" y1="180" x2="100" y2="200" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <rect x="35" y="205" width="130" height="60" rx="6" fill="url(#gradDWT)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="100" y="225" text-anchor="middle" font-size="11" font-weight="bold" fill="#2E7D32">DWT分解</text>
+            <text x="100" y="242" text-anchor="middle" font-size="9" fill="#555">LL | LH | HL | HH</text>
+            <text x="100" y="256" text-anchor="middle" font-size="8" fill="#777">低频 | 水平 | 垂直 | 对角</text>
+            
+            <!-- FFT变换 -->
+            <line x1="220" y1="180" x2="220" y2="200" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <rect x="185" y="205" width="130" height="60" rx="6" fill="url(#gradFFT)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="250" y="225" text-anchor="middle" font-size="11" font-weight="bold" fill="#7B1FA2">FFT变换</text>
+            <text x="250" y="242" text-anchor="middle" font-size="9" fill="#555">幅度谱 | 相位谱</text>
+            <text x="250" y="256" text-anchor="middle" font-size="8" fill="#777">中频环形嵌入</text>
+            
+            <!-- 频域融合 -->
+            <line x1="100" y1="265" x2="130" y2="290" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <line x1="250" y1="265" x2="220" y2="290" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <rect x="125" y="295" width="100" height="45" rx="6" fill="url(#gradProcess)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="175" y="315" text-anchor="middle" font-size="10" font-weight="bold" fill="#212121">频域融合</text>
+            <text x="175" y="330" text-anchor="middle" font-size="9" fill="#666">FrequencyFusion</text>
+            
+            <!-- IDWT/IFFT -->
+            <line x1="175" y1="340" x2="175" y2="360" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <rect x="125" y="365" width="100" height="40" rx="6" fill="url(#gradProcess)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="175" y="383" text-anchor="middle" font-size="10" fill="#212121">IDWT/IFFT</text>
+            <text x="175" y="397" text-anchor="middle" font-size="9" fill="#666">逆变换</text>
+            
+            <!-- 含水印图像 -->
+            <line x1="175" y1="405" x2="175" y2="425" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <rect x="125" y="430" width="100" height="45" rx="8" fill="url(#gradOutput)" stroke="#78909C" stroke-width="2" filter="url(#shadow)"/>
+            <text x="175" y="450" text-anchor="middle" font-size="11" font-weight="bold" fill="#006064">含水印图像</text>
+            <text x="175" y="465" text-anchor="middle" font-size="10" fill="#555">I_en</text>
+            
+            <!-- ========== 攻击阶段 ========== -->
+            <!-- 连接到攻击模拟器 -->
+            <line x1="225" y1="452" x2="450" y2="452" stroke="#455A64" stroke-width="2" marker-end="url(#arrowhead)"/>
+            
+            <!-- 攻击模拟器 -->
+            <rect x="450" y="420" width="120" height="65" rx="8" fill="url(#gradAttack)" stroke="#E57373" stroke-width="2" filter="url(#shadow)"/>
+            <text x="510" y="445" text-anchor="middle" font-size="12" font-weight="bold" fill="#C62828">攻击模拟器</text>
+            <text x="510" y="465" text-anchor="middle" font-size="10" fill="#555">AttackSimulator</text>
+            <text x="510" y="478" text-anchor="middle" font-size="8" fill="#777">可微分攻击模拟</text>
+            
+            <!-- 攻击类型列表 -->
+            <rect x="600" y="60" width="100" height="35" rx="5" fill="url(#gradAttack)" stroke="#E57373" stroke-width="1" filter="url(#shadow)"/>
+            <text x="650" y="82" text-anchor="middle" font-size="10" fill="#212121">高斯模糊</text>
+            
+            <rect x="600" y="100" width="100" height="35" rx="5" fill="url(#gradAttack)" stroke="#E57373" stroke-width="1" filter="url(#shadow)"/>
+            <text x="650" y="122" text-anchor="middle" font-size="10" fill="#212121">高斯噪声</text>
+            
+            <rect x="600" y="140" width="100" height="35" rx="5" fill="url(#gradAttack)" stroke="#E57373" stroke-width="1" filter="url(#shadow)"/>
+            <text x="650" y="162" text-anchor="middle" font-size="10" fill="#212121">JPEG压缩</text>
+            
+            <rect x="600" y="180" width="100" height="35" rx="5" fill="url(#gradAttack)" stroke="#E57373" stroke-width="1" filter="url(#shadow)"/>
+            <text x="650" y="202" text-anchor="middle" font-size="10" fill="#212121">随机裁剪</text>
+            
+            <rect x="600" y="220" width="100" height="35" rx="5" fill="url(#gradAttack)" stroke="#E57373" stroke-width="1" filter="url(#shadow)"/>
+            <text x="650" y="242" text-anchor="middle" font-size="10" fill="#212121">旋转</text>
+            
+            <rect x="600" y="260" width="100" height="35" rx="5" fill="url(#gradAttack)" stroke="#E57373" stroke-width="1" filter="url(#shadow)"/>
+            <text x="650" y="282" text-anchor="middle" font-size="10" fill="#212121">颜色抖动</text>
+            
+            <rect x="600" y="300" width="100" height="35" rx="5" fill="url(#gradAttack)" stroke="#E57373" stroke-width="1" filter="url(#shadow)"/>
+            <text x="650" y="322" text-anchor="middle" font-size="10" fill="#212121">随机丢弃</text>
+            
+            <rect x="600" y="340" width="100" height="35" rx="5" fill="url(#gradAttack)" stroke="#E57373" stroke-width="1" filter="url(#shadow)"/>
+            <text x="650" y="362" text-anchor="middle" font-size="10" fill="#212121">组合攻击</text>
+            
+            <!-- 连接到攻击类型 -->
+            <line x1="570" y1="430" x2="600" y2="200" stroke="#455A64" stroke-width="1.5" stroke-dasharray="5,3"/>
+            
+            <!-- 受攻击图像 -->
+            <line x1="570" y1="452" x2="750" y2="452" stroke="#455A64" stroke-width="2" marker-end="url(#arrowhead)"/>
+            <rect x="750" y="430" width="100" height="45" rx="8" fill="url(#gradOutput)" stroke="#78909C" stroke-width="2" filter="url(#shadow)"/>
+            <text x="800" y="450" text-anchor="middle" font-size="11" font-weight="bold" fill="#006064">受攻击图像</text>
+            <text x="800" y="465" text-anchor="middle" font-size="10" fill="#555">I_no</text>
+            
+            <!-- ========== 提取阶段 ========== -->
+            <!-- STN几何校正 -->
+            <line x1="800" y1="430" x2="800" y2="405" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <rect x="750" y="355" width="100" height="45" rx="6" fill="url(#gradProcess)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="800" y="375" text-anchor="middle" font-size="10" fill="#212121">STN几何校正</text>
+            <text x="800" y="390" text-anchor="middle" font-size="9" fill="#666">空间变换网络</text>
+            
+            <!-- 三分支特征提取 -->
+            <line x1="800" y1="355" x2="800" y2="330" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            
+            <!-- 空间域特征 -->
+            <rect x="720" y="275" width="75" height="50" rx="5" fill="url(#gradInput)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="757" y="295" text-anchor="middle" font-size="9" fill="#212121">空间域</text>
+            <text x="757" y="312" text-anchor="middle" font-size="9" fill="#555">特征</text>
+            
+            <!-- DWT域特征 -->
+            <rect x="805" y="275" width="75" height="50" rx="5" fill="url(#gradDWT)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="842" y="295" text-anchor="middle" font-size="9" fill="#2E7D32">DWT域</text>
+            <text x="842" y="312" text-anchor="middle" font-size="9" fill="#555">特征</text>
+            
+            <!-- FFT域特征 -->
+            <rect x="890" y="275" width="75" height="50" rx="5" fill="url(#gradFFT)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="927" y="295" text-anchor="middle" font-size="9" fill="#7B1FA2">FFT域</text>
+            <text x="927" y="312" text-anchor="middle" font-size="9" fill="#555">特征</text>
+            
+            <!-- 连接线到三分支 -->
+            <line x1="800" y1="330" x2="757" y2="325" stroke="#455A64" stroke-width="1.5"/>
+            <line x1="800" y1="330" x2="842" y2="325" stroke="#455A64" stroke-width="1.5"/>
+            <line x1="800" y1="330" x2="927" y2="325" stroke="#455A64" stroke-width="1.5"/>
+            
+            <!-- 特征融合 -->
+            <line x1="757" y1="275" x2="800" y2="240" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <line x1="842" y1="275" x2="800" y2="240" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <line x1="927" y1="275" x2="860" y2="240" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            
+            <rect x="750" y="190" width="100" height="45" rx="6" fill="url(#gradProcess)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="800" y="210" text-anchor="middle" font-size="10" fill="#212121">特征融合</text>
+            <text x="800" y="225" text-anchor="middle" font-size="9" fill="#666">三分支拼接</text>
+            
+            <!-- 多尺度解码 -->
+            <line x1="800" y1="190" x2="800" y2="170" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <rect x="750" y="120" width="100" height="45" rx="6" fill="url(#gradProcess)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="800" y="140" text-anchor="middle" font-size="10" fill="#212121">多尺度解码</text>
+            <text x="800" y="155" text-anchor="middle" font-size="9" fill="#666">MultiScale</text>
+            
+            <!-- 水印重建 -->
+            <line x1="800" y1="120" x2="800" y2="100" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <rect x="750" y="50" width="100" height="45" rx="6" fill="url(#gradProcess)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="800" y="70" text-anchor="middle" font-size="10" fill="#212121">水印重建</text>
+            <text x="800" y="85" text-anchor="middle" font-size="9" fill="#666">Sigmoid</text>
+            
+            <!-- 提取水印 -->
+            <line x1="800" y1="50" x2="880" y2="50" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <rect x="880" y="25" width="100" height="50" rx="8" fill="url(#gradOutput)" stroke="#78909C" stroke-width="2" filter="url(#shadow)"/>
+            <text x="930" y="48" text-anchor="middle" font-size="11" font-weight="bold" fill="#006064">提取水印</text>
+            <text x="930" y="65" text-anchor="middle" font-size="10" fill="#555">M_out</text>
+            
+            <!-- 置信度 -->
+            <line x1="930" y1="75" x2="930" y2="110" stroke="#455A64" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+            <rect x="880" y="115" width="100" height="40" rx="6" fill="url(#gradOutput)" stroke="#78909C" stroke-width="1.5" filter="url(#shadow)"/>
+            <text x="930" y="135" text-anchor="middle" font-size="10" fill="#212121">置信度</text>
+            <text x="930" y="150" text-anchor="middle" font-size="9" fill="#666">Confidence</text>
+            
+            <!-- 阶段分隔线 -->
+            <line x1="400" y1="50" x2="400" y2="500" stroke="#E0E0E0" stroke-width="2" stroke-dasharray="10,5"/>
+            <line x1="720" y1="50" x2="720" y2="500" stroke="#E0E0E0" stroke-width="2" stroke-dasharray="10,5"/>
+        </svg>
+        
+        <!-- 图例 -->
+        <div class="legend">
+            <div class="legend-item">
+                <div class="legend-color" style="background: linear-gradient(to bottom, #E3F2FD, #BBDEFB);"></div>
+                <span>输入/数据</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color" style="background: linear-gradient(to bottom, #FFF3E0, #FFE0B2);"></div>
+                <span>处理模块</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color" style="background: linear-gradient(to bottom, #E8F5E9, #C8E6C9);"></div>
+                <span>DWT域</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color" style="background: linear-gradient(to bottom, #F3E5F5, #E1BEE7);"></div>
+                <span>FFT域</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color" style="background: linear-gradient(to bottom, #FFEBEE, #FFCDD2);"></div>
+                <span>攻击模拟</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color" style="background: linear-gradient(to bottom, #E0F7FA, #B2EBF2);"></div>
+                <span>输出结果</span>
+            </div>
+        </div>
+        
+        <button class="export-btn" onclick="exportSVG()">导出为PNG图片</button>
+    </div>
+    
+    <script>
+        function exportSVG() {
+            const svg = document.getElementById('flowchart');
+            const svgData = new XMLSerializer().serializeToString(svg);
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            const img = new Image();
+            
+            canvas.width = 2400;
+            canvas.height = 1400;
+            
+            img.onload = function() {
+                ctx.fillStyle = 'white';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                
+                const link = document.createElement('a');
+                link.download = 'StegoMark_流程图.png';
+                link.href = canvas.toDataURL('image/png');
+                link.click();
+            };
+            
+            img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svgData)));
+        }
+    </script>
+</body>
+</html>

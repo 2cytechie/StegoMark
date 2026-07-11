@@ -26,36 +26,36 @@ class Config:
     save_interval: int = 10         # 检查点保存间隔
     
     # 继续训练配置
-    resume_training: bool = False  # 是否开启继续训练
-    resume_checkpoint: str = "checkpoints/latest.pth"  # 继续训练的检查点文件路径
+    resume_training: bool = True  # 从头训练，不加载旧检查点
+    resume_checkpoint: str = "checkpoints/latest.pth"
     
     # 设备
     device: str = "cuda"  # 或 "cpu"
 
     # 图像尺寸
-    image_size: int = 150
-    watermark_size: int = 64
+    image_size: int = 140             # 4×64，训练/推理尺寸一致
+    watermark_size: int = 32
     watermark_channels: int = 1     # 水印通道数（1=灰度，3=RGB）
     overlap: int = 0            # 分块重叠区域
     
     # 训练参数
-    batch_size: int = 4
-    num_epochs: int = 80            # 充分训练
+    batch_size: int = 2
+    num_epochs: int = 80
     learning_rate: float = 1e-4
     lr_min: float = 1e-5            # 余弦退火最低学习率
-    lr_cycle_length: int = 80       # 等于 total epochs，无重启震荡
+    lr_cycle_length: int = 40       # 40 epoch 一次温柔重启
     weight_decay: float = 1e-5
     hidden_dim: int = 128           # 隐藏层维度
     num_scales: int = 3             # 多尺度训练层数
     use_multiscale_decoder: bool = True  # 是否使用多尺度解码器
     
     # 嵌入强度控制（核心参数）
-    embedding_base_strength: float = 0.05  # 目标强度，平衡 PSNR 与可提取性
+    embedding_base_strength: float = 0.06  # 最终目标强度
     # 渐进式嵌入强度安排 (epoch: strength)
     embedding_strength_schedule: dict = None
     
-    # JND 网络正则化参数（已禁用——惩罚会压制有效嵌入强度）
-    lambda_jnd: float = 0.0               # 不使用 JND 惩罚
+    # JND 网络正则化参数（不使用，让 JND 自然学习）
+    lambda_jnd: float = 0.0
     jnd_target_mean: float = 0.3
     
     # DFT参数
@@ -63,14 +63,14 @@ class Config:
     dft_radius_max: float = 0.5     # DFT 嵌入半径最大值 (归一化 0-1)
     
     # 损失权重
-    lambda_image: float = 1.0       # 图像失真损失权重 (适度控制画质)
-    lambda_watermark: float = 1.2   # 水印提取损失权重 (微微增强)
-    lambda_sync: float = 0.5        # 同步损失权重 (提升攻击鲁棒性)
-    lambda_confidence: float = 0.3  # 置信度损失权重 (帮助解码器检测水印)
-    lambda_perceptual: float = 0.8  # 感知损失权重 (大幅提升SSIM)
-    lambda_stn: float = 0.01        # STN 对齐损失权重
-    lambda_ecc: float = 0.2         # ECC 引导损失权重
-    use_perceptual: bool = True     # 是否启用感知损失
+    lambda_image: float = 1.0       # 图像失真损失
+    lambda_watermark: float = 1.0   # 水印提取损失
+    lambda_sync: float = 0.5        # 同步损失
+    lambda_confidence: float = 0.3  # 置信度损失
+    lambda_perceptual: float = 0.0  # 感知损失（暂时关闭，减少训练复杂度）
+    lambda_stn: float = 0.01        # STN 对齐损失
+    lambda_ecc: float = 0.2         # ECC 引导损失
+    use_perceptual: bool = False    # 关闭感知损失（VGG 开销大，先验证基础框架）
     
     # DWT参数
     dwt_wavelet: str = "haar"       # 小波基
@@ -91,8 +91,9 @@ class Config:
         os.makedirs(self.output_dir, exist_ok=True)
         if self.embedding_strength_schedule is None:
             self.embedding_strength_schedule = {
-                0:  0.04,    # 低强度 (40 epochs) 打基础
-                40: 0.05,    # 目标强度 (40 epochs)
+                0:  0.04,    # 低强度打基础 (30 epochs)
+                30: 0.05,    # 中等强度 (25 epochs)
+                55: 0.06,    # 目标强度，匹配第一轮 epoch 30 (25 epochs)
             }
 
 

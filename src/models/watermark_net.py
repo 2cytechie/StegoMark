@@ -19,8 +19,8 @@ class WatermarkNet(nn.Module):
         attack_prob: float = 0.5,
         use_multiscale_decoder: bool = True,
         num_scales: int = 3,
-        block_size: int = 64,
-        overlap: int = 0,
+        block_size: int = config.watermark_size,
+        overlap: int = config.overlap,
         use_stn: bool = True
     ):
         super(WatermarkNet, self).__init__()

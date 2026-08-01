@@ -101,16 +101,21 @@ class WatermarkDecoder(nn.Module):
         wavelet: str = 'haar',
         levels: int = 2,  # 默认2级
         block_size: int = config.watermark_size,
-        overlap: int = config.overlap  # 重叠区域大小
+        overlap: int = config.overlap,  # 重叠区域大小
+        use_fft: bool = True,
+        use_dwt: bool = True
     ):
         super(WatermarkDecoder, self).__init__()
-        
+
         self.image_channels = image_channels
         self.watermark_channels = watermark_channels
         self.hidden_dim = hidden_dim
         self.levels = levels
         self.block_size = block_size
         self.overlap = overlap
+        # 模块开关（消融实验用，默认 True 保持向后兼容）
+        self.use_fft = use_fft
+        self.use_dwt = use_dwt
         
         # DWT变换
         self.dwt = DWT2D(wavelet, levels)
@@ -275,44 +280,52 @@ class WatermarkDecoder(nn.Module):
         输出: watermark (B, 1, 64, 64), confidence (B, 1)
         """
         b, c, h, w = block.shape
-        
-        # === 分支1: 频域特征提取 (多级) ===
-        coeffs_list = self.dwt(block)
-        # coeffs_list: [LL_n, (LH_n, HL_n, HH_n), ..., (LH_1, HL_1, HH_1)]
-        
-        # 提取目标尺寸 (最后一级详情的大小，通常是 H/2, W/2)
-        target_size = coeffs_list[-1][0].shape[-2:]
-        
-        # 将所有频域子带缩放到相同大小并拼接
-        all_coeffs = []
-        
-        # LL子带
-        ll_n = coeffs_list[0]
-        all_coeffs.append(F.interpolate(ll_n, size=target_size, mode='bilinear', align_corners=False))
-        
-        # 详情子带
-        for lh, hl, hh in coeffs_list[1:]:
-            all_coeffs.append(F.interpolate(lh, size=target_size, mode='bilinear', align_corners=False))
-            all_coeffs.append(F.interpolate(hl, size=target_size, mode='bilinear', align_corners=False))
-            all_coeffs.append(F.interpolate(hh, size=target_size, mode='bilinear', align_corners=False))
-        
-        # 合并所有子带特征
-        freq_input = torch.cat(all_coeffs, dim=1)
-        freq_feat = self.freq_encoder(freq_input)
-        
-        # 上采样到原始尺寸
-        freq_feat = F.interpolate(freq_feat, size=(h, w), mode='bilinear', align_corners=False)
-        
-        # === 分支2: 空间域特征提取 ===
+
+        # === 分支2: 空间域特征提取（始终启用，作为基准分支） ===
         spatial_feat = self.spatial_encoder(block)
-        
-        # === 分支3: 傅里叶域特征提取 (FFT 幅度谱) ===
-        mag, _ = self.fft(block)
-        # 将幅度谱缩放到合理范围 (取 log) 以增强弱特征
-        mag_log = torch.log1p(mag)
-        fft_feat = self.fft_encoder(mag_log)
-        
-        # === 特征融合 (DWT + FFT + Spatial) ===
+
+        # === 分支1: DWT 频域特征提取（可通过 use_dwt 开关禁用） ===
+        if self.use_dwt:
+            coeffs_list = self.dwt(block)
+            # coeffs_list: [LL_n, (LH_n, HL_n, HH_n), ..., (LH_1, HL_1, HH_1)]
+
+            # 提取目标尺寸 (最后一级详情的大小，通常是 H/2, W/2)
+            target_size = coeffs_list[-1][0].shape[-2:]
+
+            # 将所有频域子带缩放到相同大小并拼接
+            all_coeffs = []
+
+            # LL子带
+            ll_n = coeffs_list[0]
+            all_coeffs.append(F.interpolate(ll_n, size=target_size, mode='bilinear', align_corners=False))
+
+            # 详情子带
+            for lh, hl, hh in coeffs_list[1:]:
+                all_coeffs.append(F.interpolate(lh, size=target_size, mode='bilinear', align_corners=False))
+                all_coeffs.append(F.interpolate(hl, size=target_size, mode='bilinear', align_corners=False))
+                all_coeffs.append(F.interpolate(hh, size=target_size, mode='bilinear', align_corners=False))
+
+            # 合并所有子带特征
+            freq_input = torch.cat(all_coeffs, dim=1)
+            freq_feat = self.freq_encoder(freq_input)
+
+            # 上采样到原始尺寸
+            freq_feat = F.interpolate(freq_feat, size=(h, w), mode='bilinear', align_corners=False)
+        else:
+            # 禁用 DWT 分支：用零张量填充以保持 fusion 层输入通道数不变
+            freq_feat = torch.zeros((b, self.hidden_dim, h, w), device=block.device, dtype=block.dtype)
+
+        # === 分支3: 傅里叶域特征提取（可通过 use_fft 开关禁用） ===
+        if self.use_fft:
+            mag, _ = self.fft(block)
+            # 将幅度谱缩放到合理范围 (取 log) 以增强弱特征
+            mag_log = torch.log1p(mag)
+            fft_feat = self.fft_encoder(mag_log)
+        else:
+            # 禁用 FFT 分支：用零张量填充
+            fft_feat = torch.zeros((b, self.hidden_dim, h, w), device=block.device, dtype=block.dtype)
+
+        # === 特征融合 (DWT + Spatial + FFT) ===
         combined = torch.cat([freq_feat, spatial_feat, fft_feat], dim=1)
         fused = self.fusion(combined)
         
@@ -373,15 +386,19 @@ class MultiScaleDecoder(nn.Module):
         levels: int = 1,
         num_scales: int = config.num_scales,
         block_size: int = config.watermark_size,
-        overlap: int = config.overlap
+        overlap: int = config.overlap,
+        use_fft: bool = True,
+        use_dwt: bool = True
     ):
         super(MultiScaleDecoder, self).__init__()
-        
+
         self.num_scales = num_scales
-        
+
         # 创建多个尺度的解码器
         self.decoders = nn.ModuleList([
-            WatermarkDecoder(image_channels, watermark_channels, hidden_dim, levels=levels, block_size=block_size, overlap=overlap)
+            WatermarkDecoder(image_channels, watermark_channels, hidden_dim,
+                             levels=levels, block_size=block_size, overlap=overlap,
+                             use_fft=use_fft, use_dwt=use_dwt)
             for _ in range(num_scales)
         ])
         

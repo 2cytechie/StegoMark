@@ -21,10 +21,19 @@ class WatermarkNet(nn.Module):
         num_scales: int = 3,
         block_size: int = config.watermark_size,
         overlap: int = config.overlap,
-        use_stn: bool = True
+        use_stn: bool = True,
+        use_fft: bool = True,
+        use_dwt: bool = True,
+        use_jnd: bool = True
     ):
         super(WatermarkNet, self).__init__()
-        
+
+        # 模块开关（消融实验用，默认 True 保持向后兼容）
+        self.use_fft = use_fft
+        self.use_dwt = use_dwt
+        self.use_jnd = use_jnd
+        self.use_stn = use_stn
+
         # 编码器
         self.encoder = WatermarkEncoder(
             image_channels=image_channels,
@@ -33,17 +42,19 @@ class WatermarkNet(nn.Module):
             wavelet=wavelet,
             levels=levels,
             block_size=block_size,
-            overlap=overlap
+            overlap=overlap,
+            use_fft=use_fft,
+            use_dwt=use_dwt,
+            use_jnd=use_jnd
         )
-        
+
         # 攻击模拟器
         self.attack_simulator = AttackSimulator(prob=attack_prob)
-        
+
         # STN 预处理模块
-        self.use_stn = use_stn
         if self.use_stn:
             self.stn = SpatialTransformer(image_channels, hidden_dim)
-        
+
         # 解码器
         if use_multiscale_decoder:
             self.decoder = MultiScaleDecoder(
@@ -53,7 +64,9 @@ class WatermarkNet(nn.Module):
                 levels=levels,
                 num_scales=num_scales,
                 block_size=block_size,
-                overlap=overlap
+                overlap=overlap,
+                use_fft=use_fft,
+                use_dwt=use_dwt
             )
         else:
             self.decoder = WatermarkDecoder(
@@ -63,9 +76,11 @@ class WatermarkNet(nn.Module):
                 wavelet=wavelet,
                 levels=levels,
                 block_size=block_size,
-                overlap=overlap
+                overlap=overlap,
+                use_fft=use_fft,
+                use_dwt=use_dwt
             )
-        
+
         self.use_multiscale = use_multiscale_decoder
     
     def forward(self, image, watermark, no_attack=False, combined_attack=False):

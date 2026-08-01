@@ -24,17 +24,21 @@ class Trainer:
     def __init__(self, args):
         self.args = args
         self.device = torch.device(args.device if torch.cuda.is_available() else 'cpu')
-        
-        # 创建输出目录
-        self.exp_dir = config.checkpoint_dir
+
+        # 创建输出目录（按消融变体分子目录，默认 'full'）
+        self.exp_dir = os.path.join(config.checkpoint_dir, args.ablation)
         os.makedirs(self.exp_dir, exist_ok=True)
-        
-        # 初始化模型
+
+        # 初始化模型（传递所有模块开关）
         self.model = WatermarkNet(
             hidden_dim=args.hidden_dim,
             attack_prob=args.attack_prob,
             use_multiscale_decoder=args.use_multiscale,
-            num_scales=args.num_scales
+            num_scales=args.num_scales,
+            use_fft=args.use_fft,
+            use_dwt=args.use_dwt,
+            use_jnd=args.use_jnd,
+            use_stn=args.use_stn,
         ).to(self.device)
         
         # 损失函数
@@ -402,7 +406,28 @@ def parse_args():
     parser.add_argument('--save_interval', type=int, default=config.save_interval)
     parser.add_argument('--resume', type=str, default=None)
 
-    return parser.parse_args()
+    # 消融实验参数：指定变体名，自动派生模块开关并决定检查点保存子目录
+    parser.add_argument('--ablation', type=str, default='full',
+                        choices=['full', 'no_fft', 'no_dwt', 'no_jnd', 'no_stn', 'no_multiscale'],
+                        help='消融实验变体名：full=完整模型, no_xxx=禁用对应模块')
+
+    args = parser.parse_args()
+
+    # 根据 --ablation 派生模块开关字段（覆盖命令行可能传入的对应字段，统一管理）
+    args.use_fft = args.ablation != 'no_fft'
+    args.use_dwt = args.ablation != 'no_dwt'
+    args.use_jnd = args.ablation != 'no_jnd'
+    args.use_stn = args.ablation != 'no_stn'
+    # use_multiscale 字段语义保持一致：no_multiscale 时为 False，其余为 True
+    # 但如果用户显式传了 --no_multiscale 风格未提供，这里以 ablation 为准
+    if args.ablation == 'no_multiscale':
+        args.use_multiscale = False
+    else:
+        # 非 no_multiscale 变体时，沿用命令行原有的 use_multiscale（默认 config.use_multiscale_decoder）
+        # 注意：argparse 默认值已设为 config.use_multiscale_decoder，无需额外处理
+        pass
+
+    return args
 
 
 def main():

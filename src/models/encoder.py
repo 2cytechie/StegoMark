@@ -118,16 +118,23 @@ class WatermarkEncoder(nn.Module):
         wavelet: str = 'haar',
         levels: int = 2,  # 默认2级
         block_size: int = config.watermark_size,
-        overlap: int = config.overlap  # 重叠区域大小
+        overlap: int = config.overlap,  # 重叠区域大小
+        use_fft: bool = True,
+        use_dwt: bool = True,
+        use_jnd: bool = True
     ):
         super(WatermarkEncoder, self).__init__()
-        
+
         self.image_channels = image_channels
         self.watermark_channels = watermark_channels
         self.hidden_dim = hidden_dim
         self.levels = levels
         self.block_size = block_size
         self.overlap = overlap
+        # 模块开关（消融实验用，默认 True 保持向后兼容）
+        self.use_fft = use_fft
+        self.use_dwt = use_dwt
+        self.use_jnd = use_jnd
         
         # DWT变换
         self.dwt = DWT2D(wavelet, levels)
@@ -232,91 +239,108 @@ class WatermarkEncoder(nn.Module):
         # 增强水印 - 提高鲁棒性
         enhanced_watermark = watermark + 0.1 * self.watermark_enhance(watermark)
         enhanced_watermark = torch.clamp(enhanced_watermark, 0, 1)
-        
+
         # 预处理
         feat = self.pre_conv(block)
-        
-        # 1. DWT多级分解
-        coeffs_list = self.dwt(feat)
-        # coeffs_list: [LL_n, (LH_n, HL_n, HH_n), ..., (LH_1, HL_1, HH_1)]
-        
-        # 融合过程
-        fused_coeffs = []
-        
-        # 处理LL子带 (最深层)
-        ll = coeffs_list[0]
-        wm_ll = F.interpolate(enhanced_watermark, size=ll.shape[-2:], mode='bilinear', align_corners=False)
-        jnd_ll = F.interpolate(jnd_mask, size=ll.shape[-2:], mode='bilinear', align_corners=False)
-        
-        ll_embedded = self.fusion_blocks['ll'](ll, wm_ll)
-        # LL子带使用较低强度以保护画质，但仍受 JND 调节
-        ll_merged = ll + jnd_ll * config.embedding_base_strength * (ll_embedded - ll) 
-        fused_coeffs.append(ll_merged)
-        
-        # 处理Detail子带
-        details = coeffs_list[1:]
-        num_levels = len(details)
-        for i, (lh, hl, hh) in enumerate(details):
-            level_idx = num_levels - i # 1为最外层，num_levels为最内层
-            
-            # Resize水印和JND掩膜
-            subband_size = lh.shape[-2:]
-            wm_lh = F.interpolate(enhanced_watermark, size=subband_size, mode='bilinear', align_corners=False)
-            wm_hl = F.interpolate(enhanced_watermark, size=subband_size, mode='bilinear', align_corners=False)
-            wm_hh = F.interpolate(enhanced_watermark, size=subband_size, mode='bilinear', align_corners=False)
-            
-            jnd_subband = F.interpolate(jnd_mask, size=subband_size, mode='bilinear', align_corners=False)
-            
-            # 融合
-            lh_embedded = self.fusion_blocks[f'lh_{level_idx}'](lh, wm_lh)
-            hl_embedded = self.fusion_blocks[f'hl_{level_idx}'](hl, wm_hl)
-            hh_embedded = self.fusion_blocks[f'hh_{level_idx}'](hh, wm_hh)
-            
-            # 根据层级调整强度，外层更鲁棒但影响画质，内层更隐蔽
-            level_factor = 1.0 if level_idx == 1 else 0.8
-            current_strength = jnd_subband * level_factor * config.embedding_base_strength
-            
-            lh_merged = lh + current_strength * (lh_embedded - lh)
-            hl_merged = hl + current_strength * (hl_embedded - hl)
-            hh_merged = hh + current_strength * (hh_embedded - hh)
-            
-            fused_coeffs.append((lh_merged, hl_merged, hh_merged))
-        
-        # IDWT多级重构
-        feat_reconstructed = self.idwt(fused_coeffs)
-        
-        # 裁剪 DWT 重构结果到原始特征尺寸 (解决奇数尺寸导致的填充问题)
-        feat_reconstructed = feat_reconstructed[:, :, :h, :w]
-        
-        # 2. FFT嵌入路径
-        # 计算幅度谱和相位谱
-        mag, phase = self.fft(feat)
-        
-        # 水印嵌入幅度谱 (针对中频区域)
-        wm_fft = F.interpolate(enhanced_watermark, size=mag.shape[-2:], mode='bilinear', align_corners=False)
-        jnd_fft = F.interpolate(jnd_mask, size=mag.shape[-2:], mode='bilinear', align_corners=False)
-        
-        # 使用 FrequencyFusionBlock 融合 FFT 幅度特征
-        mag_embedded = self.fusion_blocks['fft'](mag, wm_fft)
-        
-        # 创建幅度掩码，限制在指定半径的中频区域嵌入
-        b, c, h_fft, w_fft = mag.shape
-        y = torch.linspace(-1, 1, h_fft, device=mag.device).view(-1, 1).repeat(1, w_fft)
-        x = torch.linspace(-1, 1, w_fft, device=mag.device).view(1, -1).repeat(h_fft, 1)
-        radius = torch.sqrt(x**2 + y**2)
-        
-        # 定义中频掩码 (归一化半径范围内)
-        radius_mask = (radius >= config.dft_radius_min) & (radius <= config.dft_radius_max)
-        radius_mask = radius_mask.float().unsqueeze(0).unsqueeze(0)
-        
-        # 合并 FFT 幅度特征，嵌入强度与 embedding_base_strength 保持比例
-        mag_merged = mag + jnd_fft * radius_mask * (config.embedding_base_strength * 5) * (mag_embedded - mag)
-        
-        # 逆 FFT 重构
-        feat_fft_reconstructed = self.ifft(mag_merged, phase)
-        
-        # 融合 DWT 和 FFT 两个分支的特征 (按权重相加)
-        feat_final = 0.5 * feat_reconstructed + 0.5 * feat_fft_reconstructed
+
+        # === DWT 嵌入分支（可通过 use_dwt 开关禁用） ===
+        if self.use_dwt:
+            # 1. DWT多级分解
+            coeffs_list = self.dwt(feat)
+            # coeffs_list: [LL_n, (LH_n, HL_n, HH_n), ..., (LH_1, HL_1, HH_1)]
+
+            # 融合过程
+            fused_coeffs = []
+
+            # 处理LL子带 (最深层)
+            ll = coeffs_list[0]
+            wm_ll = F.interpolate(enhanced_watermark, size=ll.shape[-2:], mode='bilinear', align_corners=False)
+            jnd_ll = F.interpolate(jnd_mask, size=ll.shape[-2:], mode='bilinear', align_corners=False)
+
+            ll_embedded = self.fusion_blocks['ll'](ll, wm_ll)
+            # LL子带使用较低强度以保护画质，但仍受 JND 调节
+            ll_merged = ll + jnd_ll * config.embedding_base_strength * (ll_embedded - ll)
+            fused_coeffs.append(ll_merged)
+
+            # 处理Detail子带
+            details = coeffs_list[1:]
+            num_levels = len(details)
+            for i, (lh, hl, hh) in enumerate(details):
+                level_idx = num_levels - i # 1为最外层，num_levels为最内层
+
+                # Resize水印和JND掩膜
+                subband_size = lh.shape[-2:]
+                wm_lh = F.interpolate(enhanced_watermark, size=subband_size, mode='bilinear', align_corners=False)
+                wm_hl = F.interpolate(enhanced_watermark, size=subband_size, mode='bilinear', align_corners=False)
+                wm_hh = F.interpolate(enhanced_watermark, size=subband_size, mode='bilinear', align_corners=False)
+
+                jnd_subband = F.interpolate(jnd_mask, size=subband_size, mode='bilinear', align_corners=False)
+
+                # 融合
+                lh_embedded = self.fusion_blocks[f'lh_{level_idx}'](lh, wm_lh)
+                hl_embedded = self.fusion_blocks[f'hl_{level_idx}'](hl, wm_hl)
+                hh_embedded = self.fusion_blocks[f'hh_{level_idx}'](hh, wm_hh)
+
+                # 根据层级调整强度，外层更鲁棒但影响画质，内层更隐蔽
+                level_factor = 1.0 if level_idx == 1 else 0.8
+                current_strength = jnd_subband * level_factor * config.embedding_base_strength
+
+                lh_merged = lh + current_strength * (lh_embedded - lh)
+                hl_merged = hl + current_strength * (hl_embedded - hl)
+                hh_merged = hh + current_strength * (hh_embedded - hh)
+
+                fused_coeffs.append((lh_merged, hl_merged, hh_merged))
+
+            # IDWT多级重构
+            feat_reconstructed = self.idwt(fused_coeffs)
+
+            # 裁剪 DWT 重构结果到原始特征尺寸 (解决奇数尺寸导致的填充问题)
+            feat_reconstructed = feat_reconstructed[:, :, :h, :w]
+        else:
+            # 禁用 DWT 分支：直接使用原始特征
+            feat_reconstructed = feat
+
+        # === FFT 嵌入分支（可通过 use_fft 开关禁用） ===
+        if self.use_fft:
+            # 2. FFT嵌入路径
+            # 计算幅度谱和相位谱
+            mag, phase = self.fft(feat)
+
+            # 水印嵌入幅度谱 (针对中频区域)
+            wm_fft = F.interpolate(enhanced_watermark, size=mag.shape[-2:], mode='bilinear', align_corners=False)
+            jnd_fft = F.interpolate(jnd_mask, size=mag.shape[-2:], mode='bilinear', align_corners=False)
+
+            # 使用 FrequencyFusionBlock 融合 FFT 幅度特征
+            mag_embedded = self.fusion_blocks['fft'](mag, wm_fft)
+
+            # 创建幅度掩码，限制在指定半径的中频区域嵌入
+            b, c, h_fft, w_fft = mag.shape
+            y = torch.linspace(-1, 1, h_fft, device=mag.device).view(-1, 1).repeat(1, w_fft)
+            x = torch.linspace(-1, 1, w_fft, device=mag.device).view(1, -1).repeat(h_fft, 1)
+            radius = torch.sqrt(x**2 + y**2)
+
+            # 定义中频掩码 (归一化半径范围内)
+            radius_mask = (radius >= config.dft_radius_min) & (radius <= config.dft_radius_max)
+            radius_mask = radius_mask.float().unsqueeze(0).unsqueeze(0)
+
+            # 合并 FFT 幅度特征，嵌入强度与 embedding_base_strength 保持比例
+            mag_merged = mag + jnd_fft * radius_mask * (config.embedding_base_strength * 5) * (mag_embedded - mag)
+
+            # 逆 FFT 重构
+            feat_fft_reconstructed = self.ifft(mag_merged, phase)
+        else:
+            # 禁用 FFT 分支：直接使用原始特征
+            feat_fft_reconstructed = feat
+
+        # 融合 DWT 和 FFT 两个分支的特征
+        if self.use_dwt and self.use_fft:
+            feat_final = 0.5 * feat_reconstructed + 0.5 * feat_fft_reconstructed
+        elif self.use_dwt:
+            feat_final = feat_reconstructed
+        elif self.use_fft:
+            feat_final = feat_fft_reconstructed
+        else:
+            feat_final = feat
         
         # 裁剪到原始尺寸
         feat_final = feat_final[:, :, :h, :w]
@@ -416,8 +440,12 @@ class WatermarkEncoder(nn.Module):
             watermarked_image: 含水印图像 (B, 3, H, W)
             jnd_mask: (可选) JND 掩膜 (B, 1, H, W)
         """
-        # 步骤1: 生成全图 JND 掩膜
-        jnd_mask = self.jnd_net(image)
+        # 步骤1: 生成全图 JND 掩膜（若禁用 JND，则使用全 1 掩膜保持恒定嵌入强度）
+        if self.use_jnd:
+            jnd_mask = self.jnd_net(image)
+        else:
+            b, _, h, w = image.shape
+            jnd_mask = torch.ones((b, 1, h, w), device=image.device, dtype=image.dtype)
         
         # 步骤2: 将 64x64 水印平铺到全图尺寸
         b, c, h, w = image.shape

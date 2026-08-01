@@ -26,7 +26,7 @@ class Config:
     save_interval: int = 10         # 检查点保存间隔
     
     # 继续训练配置
-    resume_training: bool = True  # 从头训练，不加载旧检查点
+    resume_training: bool = False  # 是否继续训练
     resume_checkpoint: str = "checkpoints/latest.pth"
     
     # 设备

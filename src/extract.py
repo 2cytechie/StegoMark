@@ -51,11 +51,19 @@ class WatermarkExtractor:
             print(f"  - hidden_dim: {args.hidden_dim}")
             print(f"  - use_multiscale_decoder: {getattr(args, 'use_multiscale', False)}")
             print(f"  - num_scales: {getattr(args, 'num_scales', 3)}")
+            print(f"  - use_fft: {getattr(args, 'use_fft', True)}")
+            print(f"  - use_dwt: {getattr(args, 'use_dwt', True)}")
+            print(f"  - use_jnd: {getattr(args, 'use_jnd', True)}")
+            print(f"  - use_stn: {getattr(args, 'use_stn', True)}")
             model = WatermarkNet(
                 hidden_dim=args.hidden_dim,
                 attack_prob=0.0,
                 use_multiscale_decoder=getattr(args, 'use_multiscale', False),
-                num_scales=getattr(args, 'num_scales', 3)
+                num_scales=getattr(args, 'num_scales', 3),
+                use_fft=getattr(args, 'use_fft', True),
+                use_dwt=getattr(args, 'use_dwt', True),
+                use_jnd=getattr(args, 'use_jnd', True),
+                use_stn=getattr(args, 'use_stn', True),
             )
         else:
             print("警告: 检查点中无 args 信息，使用默认配置创建模型")

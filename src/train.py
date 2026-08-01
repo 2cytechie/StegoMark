@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.config import config
 from src.data import WatermarkDataset
 from src.models import WatermarkNet
-from src.utils import WatermarkLoss, MetricsTracker, calculate_psnr, calculate_ssim, calculate_nc, calculate_ber
+from src.utils import WatermarkLoss, MetricsTracker, calculate_psnr, calculate_ssim, calculate_nc, calculate_ber, setup_logging
 
 
 class Trainer:
@@ -405,6 +405,8 @@ def parse_args():
     parser.add_argument('--num_workers', type=int, default=config.num_workers)
     parser.add_argument('--save_interval', type=int, default=config.save_interval)
     parser.add_argument('--resume', type=str, default=None)
+    parser.add_argument('--log_dir', type=str, default=config.log_dir, help='日志输出目录')
+    parser.add_argument('--no_log', action='store_true', help='禁用日志文件记录')
 
     # 消融实验参数：指定变体名，自动派生模块开关并决定检查点保存子目录
     parser.add_argument('--ablation', type=str, default='full',
@@ -432,6 +434,13 @@ def parse_args():
 
 def main():
     args = parse_args()
+
+    # 启用日志记录（写入 log 目录，文件名带变体名 + 时间戳）
+    if not args.no_log:
+        log_path = setup_logging('train', log_dir=args.log_dir, suffix=args.ablation)
+        print(f"[日志] 训练日志将保存到: {log_path}")
+        print('-' * 60)
+
     trainer = Trainer(args)
     trainer.train()
 

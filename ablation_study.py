@@ -30,6 +30,7 @@ from src.config import config
 from src.data import WatermarkDataset
 from src.models import WatermarkNet
 from src.utils.metrics import calculate_nc
+from src.utils.logger import setup_logging
 from src.models.attack_simulator import AttackSimulator
 
 # 复用 demo.py 的填充工具
@@ -175,7 +176,15 @@ def main():
                         default=os.path.join(config.output_dir, 'ablation'),
                         help='输出目录（默认 outputs/ablation/）')
     parser.add_argument('--seed', type=int, default=42, help='随机种子，保证可复现')
+    parser.add_argument('--log_dir', type=str, default=config.log_dir, help='日志输出目录')
+    parser.add_argument('--no_log', action='store_true', help='禁用日志文件记录')
     args = parser.parse_args()
+
+    # 启用日志记录（写入 log 目录，文件名带时间戳）
+    if not args.no_log:
+        log_path = setup_logging('ablation', log_dir=args.log_dir)
+        print(f"[日志] 消融实验日志将保存到: {log_path}")
+        print('-' * 60)
 
     random.seed(args.seed)
     torch.manual_seed(args.seed)

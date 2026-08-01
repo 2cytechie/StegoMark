@@ -10,7 +10,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.models import WatermarkNet
-from src.utils import calculate_psnr, calculate_ssim, calculate_nc, calculate_ber, ImageRepairer
+from src.utils import calculate_psnr, calculate_ssim, calculate_nc, calculate_ber, ImageRepairer, setup_logging
 from src.data.transforms import ResizeAndTile, ResizeMultipleOf
 from src.config import config
 
@@ -276,9 +276,17 @@ def main():
     parser.add_argument('--device', type=str, default='cuda', help='设备: cuda 或 cpu')
     parser.add_argument('--binarize', action='store_true', help='是否对提取出的水印进行二值化处理')
     parser.add_argument('--repair', action='store_true', help='是否对提取出的水印进行修复处理')
-    
+    parser.add_argument('--log_dir', type=str, default=config.log_dir, help='日志输出目录')
+    parser.add_argument('--no_log', action='store_true', help='禁用日志文件记录')
+
     args = parser.parse_args()
-    
+
+    # 启用日志记录（写入 log 目录，文件名带模式 + 时间戳）
+    if not args.no_log:
+        log_path = setup_logging('extract', log_dir=args.log_dir, suffix=args.mode)
+        print(f"[日志] 提取日志将保存到: {log_path}")
+        print('-' * 60)
+
     # 创建提取器
     extractor = WatermarkExtractor(args.checkpoint, args.device)
     

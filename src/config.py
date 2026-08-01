@@ -23,6 +23,7 @@ class Config:
     # 输出路径
     checkpoint_dir: str = "checkpoints"
     output_dir: str = "outputs"
+    log_dir: str = "log"            # 日志输出目录
     save_interval: int = 10         # 检查点保存间隔
     
     # 继续训练配置
@@ -89,6 +90,7 @@ class Config:
         """确保目录存在 + 初始化默认强度计划"""
         os.makedirs(self.checkpoint_dir, exist_ok=True)
         os.makedirs(self.output_dir, exist_ok=True)
+        os.makedirs(self.log_dir, exist_ok=True)
         if self.embedding_strength_schedule is None:
             self.embedding_strength_schedule = {
                 0:  0.04,    # 低强度打基础 (30 epochs)

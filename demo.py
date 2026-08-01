@@ -20,6 +20,7 @@ from src.models import WatermarkNet
 from src.extract import WatermarkExtractor
 from src.utils.visualizer import save_comparison
 from src.utils.metrics import evaluate_watermark_system, calculate_psnr, calculate_nc
+from src.utils.logger import setup_logging
 from src.config import config
 from src.data import WatermarkDataset
 
@@ -345,11 +346,19 @@ def demo_robustness(data_loader, checkpoint_path=None):
 def main():
     parser = argparse.ArgumentParser(description='StegoMark 演示')
     parser.add_argument('--checkpoint', type=str, default=config.demo_model_path, help='模型检查点路径')
-    parser.add_argument('--mode', type=str, default='all', 
+    parser.add_argument('--mode', type=str, default='all',
                         choices=['embed', 'robustness', 'all'],
                         help='演示模式: embed=嵌入提取, robustness=鲁棒性测试, all=全部')
+    parser.add_argument('--log_dir', type=str, default=config.log_dir, help='日志输出目录')
+    parser.add_argument('--no_log', action='store_true', help='禁用日志文件记录')
     args = parser.parse_args()
-    
+
+    # 启用日志记录（写入 log 目录，文件名带时间戳）
+    if not args.no_log:
+        log_path = setup_logging('demo', log_dir=args.log_dir)
+        print(f"[日志] 演示日志将保存到: {log_path}")
+        print('-' * 60)
+
     test_dataset = WatermarkDataset(
         image_dir=config.test_image_dir,
         watermark_dir=config.test_watermark_dir,

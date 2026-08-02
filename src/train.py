@@ -222,21 +222,23 @@ class Trainer:
             # 反向传播
             self.optimizer.zero_grad()
             loss.backward()
-            
-            # 每5个batch添加无水印样本训练
-            if batch_idx % 5 == 0:
+
+            # 每3个batch添加无水印样本训练（保持 ~33% 频率，补偿大batch下绝对次数减少）
+            # 原 batch_size=2 时用 % 5（20%），大 batch 下绝对次数从 161 降到 10，
+            # 这里提高到 % 3（33%）让每个 epoch 约有 16 次无水印训练
+            if batch_idx % 3 == 0:
                 # 创建无水印样本（使用随机噪声作为水印）
                 fake_watermarks = torch.rand_like(watermarks)
                 with torch.no_grad():
                     fake_watermarked = self.model.encode(images, fake_watermarks)
-                
+
                 # 从含水印图像中提取（应该失败）
                 fake_extracted, fake_confidence = self.model.decode(fake_watermarked)
-                
+
                 # 计算无水印样本的置信度损失（目标为0）
                 target_no_watermark = torch.zeros_like(fake_confidence)
                 loss_no_wm = F.binary_cross_entropy(fake_confidence, target_no_watermark)
-                
+
                 # 加权添加到总损失
                 loss_no_wm = loss_no_wm * 0.3  # 权重较小
                 loss_no_wm.backward()

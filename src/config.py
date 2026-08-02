@@ -40,11 +40,11 @@ class Config:
     overlap: int = 0            # 分块重叠区域
     
     # 训练参数
-    batch_size: int = 2
-    num_epochs: int = 80
-    learning_rate: float = 1e-4
-    lr_min: float = 1e-5            # 余弦退火最低学习率
-    lr_cycle_length: int = 40       # 40 epoch 一次温柔重启
+    batch_size: int = 32
+    num_epochs: int = 200
+    learning_rate: float = 4e-4      # 开方缩放：1e-4 * sqrt(32/2) = 4e-4
+    lr_min: float = 4e-5            # 余弦退火最低学习率（同步缩放）
+    lr_cycle_length: int = 100      # 100 epoch 一次温柔重启（补偿大batch下更新步数减少）
     weight_decay: float = 1e-5
     hidden_dim: int = 128           # 隐藏层维度
     num_scales: int = 3             # 多尺度训练层数
@@ -92,10 +92,11 @@ class Config:
         os.makedirs(self.output_dir, exist_ok=True)
         os.makedirs(self.log_dir, exist_ok=True)
         if self.embedding_strength_schedule is None:
+            # 按 num_epochs=200 等比例缩放原 schedule（原 80 epoch）
             self.embedding_strength_schedule = {
-                0:  0.04,    # 低强度打基础 (30 epochs)
-                30: 0.05,    # 中等强度 (25 epochs)
-                55: 0.06,    # 目标强度，匹配第一轮 epoch 30 (25 epochs)
+                0:   0.04,   # 低强度打基础 (75 epochs，原 0-30)
+                75:  0.05,   # 中等强度 (50 epochs，原 30-55)
+                125: 0.06,   # 目标强度 (75 epochs，原 55-80)
             }
 
 

@@ -29,12 +29,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from src.config import config
 from src.data import WatermarkDataset
 from src.models import WatermarkNet
-from src.utils.metrics import calculate_nc
+from src.utils.metrics import calculate_nc, calculate_psnr, calculate_ssim, calculate_ber, evaluate_watermark_system
+from src.utils.visualizer import save_comparison
 from src.utils.logger import setup_logging
 from src.models.attack_simulator import AttackSimulator
+import torchvision.transforms as transforms
 
 # 复用 demo.py 的填充工具
-from demo import pad_to_multiple
+from demo import pad_to_multiple, crop_to_original
 
 
 # 变体定义：(显示名称, 子目录名, 模型构造开关字典)
@@ -49,6 +51,27 @@ VARIANTS = [
 
 # 攻击类型列表（顺序即表格列顺序）
 ATTACKS = ['无攻击', '高斯模糊', '高斯噪声', 'JPEG压缩', '随机裁剪', '旋转']
+
+# 攻击中文名 -> 英文文件名（与 demo.py 鲁棒性测试命名规范一致）
+ATTACK_NAME_MAP = {
+    '无攻击': 'no_attack',
+    '高斯模糊': 'gaussian_blur',
+    '高斯噪声': 'gaussian_noise',
+    'JPEG压缩': 'jpeg_compression',
+    '随机裁剪': 'random_crop',
+    '旋转': 'rotation'
+}
+
+
+def save_tensor(tensor, path, mode='RGB'):
+    """将张量保存为图片（实现与 demo.py 的 save_tensor 完全一致）"""
+    img = tensor.squeeze(0).cpu()
+    if mode == 'L' and img.dim() == 3 and img.shape[0] == 1:
+        # 单通道灰度图
+        img = transforms.ToPILImage()(img)
+    else:
+        img = transforms.ToPILImage()(img)
+    img.save(path)
 
 
 def resolve_device():
@@ -78,8 +101,17 @@ def load_variant_model(ckpt_path, variant_kwargs, device):
     return model
 
 
-def evaluate_variant(model, dataset, device, num_samples=5):
-    """对单个变体模型在 6 种攻击下计算平均 NC"""
+def evaluate_variant(model, dataset, device, num_samples=5, variant_dir=None, save_images=True):
+    """对单个变体模型在 6 种攻击下计算平均 NC，并保存代表性样本的提取水印图片。
+
+    图片保存方式与 demo.py 一致：
+      - variant_dir/watermarked.png            含水印图像（无攻击）
+      - variant_dir/extracted_watermark.png     无攻击下提取的水印
+      - variant_dir/comparison.png             无攻击对比图
+      - variant_dir/extracted_{attack}.png     各攻击下提取的水印
+      - variant_dir/robustness_{attack}.png    各攻击对比图
+    仅对首个采样保存图片（与 demo.py 单样本可视化一致），NC 仍对所有采样取平均。
+    """
     attack_sim = AttackSimulator(prob=1.0).to(device)
     attack_sim.eval()
     attack_fns = {
@@ -96,32 +128,87 @@ def evaluate_variant(model, dataset, device, num_samples=5):
     # 限制采样数不超过数据集大小
     actual_samples = min(num_samples, len(dataset))
 
-    for _ in range(actual_samples):
+    # 是否保存代表性样本图片
+    do_save = save_images and variant_dir is not None
+    if do_save:
+        os.makedirs(variant_dir, exist_ok=True)
+
+    for sample_idx in range(actual_samples):
         idx = random.randint(0, len(dataset) - 1)
         image, watermark = dataset[idx]
         image_tensor = image.unsqueeze(0).to(device)
         watermark_tensor = watermark.unsqueeze(0).to(device)
 
         # 填充到 64 的倍数，确保解码器 unfold 覆盖所有像素
-        image_padded, _ = pad_to_multiple(image_tensor, multiple=64)
+        image_padded, original_size = pad_to_multiple(image_tensor, multiple=64)
 
         with torch.no_grad():
             watermarked_padded = model.encode(image_padded, watermark_tensor)
+
+        # 裁剪回原始尺寸（用于显示与 PSNR 评估），与 demo.py 一致
+        watermarked = crop_to_original(watermarked_padded, original_size)
+
+        # 先提取一次水印以获取尺寸（无攻击），与 demo.py 一致
+        with torch.no_grad():
+            sample_extracted, _ = model.decode(watermarked_padded)
+
+        # 调整原始水印尺寸以匹配提取的水印尺寸
+        wm_resized = F.interpolate(
+            watermark_tensor,
+            size=(sample_extracted.shape[2], sample_extracted.shape[3]),
+            mode='bilinear',
+            align_corners=False
+        )
+
+        # 仅对首个采样保存图片（与 demo.py 单样本演示一致）
+        is_first = (sample_idx == 0)
+        if do_save and is_first:
+            # 含水印图像 + 无攻击提取水印（与 demo.py 嵌入提取演示一致）
+            save_tensor(watermarked, os.path.join(variant_dir, 'watermarked.png'), mode='RGB')
+            save_tensor(sample_extracted, os.path.join(variant_dir, 'extracted_watermark.png'), mode='L')
+
+            # 无攻击对比图
+            no_atk_metrics = evaluate_watermark_system(
+                image_tensor, watermarked, wm_resized, sample_extracted
+            )
+            save_comparison(
+                original_image=image_tensor, watermarked_image=watermarked,
+                original_watermark=wm_resized, extracted_watermark=sample_extracted,
+                save_path=os.path.join(variant_dir, 'comparison.png'),
+                metrics=no_atk_metrics
+            )
 
         for attack_name, attack_fn in attack_fns.items():
             with torch.no_grad():
                 attacked_padded = attack_fn(watermarked_padded)
                 extracted_wm, _ = model.decode(attacked_padded)
 
-            # 调整原始水印尺寸以匹配提取的水印尺寸
-            wm_resized = F.interpolate(
-                watermark_tensor,
-                size=(extracted_wm.shape[2], extracted_wm.shape[3]),
-                mode='bilinear',
-                align_corners=False
-            )
             nc = calculate_nc(wm_resized, extracted_wm)
             nc_results[attack_name].append(nc)
+
+            # 首个采样：保存各攻击下的提取水印与对比图（与 demo.py 鲁棒性演示一致）
+            if do_save and is_first:
+                attacked = crop_to_original(attacked_padded, original_size)
+                psnr = calculate_psnr(image_tensor, attacked)
+                wm_ssim = calculate_ssim(wm_resized, extracted_wm)
+                ber = calculate_ber(wm_resized, extracted_wm)
+                atk_metrics = {
+                    'psnr': psnr,
+                    'ssim': 0,  # 暂不计算载体SSIM，与 demo.py 一致
+                    'nc': nc,
+                    'ber': ber,
+                    'wm_ssim': wm_ssim
+                }
+                filename = ATTACK_NAME_MAP.get(attack_name, attack_name)
+                # 提取的水印图片（单独保存，便于查看）
+                save_tensor(extracted_wm, os.path.join(variant_dir, f'extracted_{filename}.png'), mode='L')
+                # 对比图（与 demo.py 鲁棒性测试命名一致）
+                save_comparison(
+                    image_tensor, attacked,
+                    wm_resized, extracted_wm,
+                    os.path.join(variant_dir, f'robustness_{filename}.png'),
+                    atk_metrics
+                )
 
     return {name: (sum(vals) / len(vals) if vals else 0.0) for name, vals in nc_results.items()}
 
@@ -178,6 +265,7 @@ def main():
     parser.add_argument('--seed', type=int, default=42, help='随机种子，保证可复现')
     parser.add_argument('--log_dir', type=str, default=config.log_dir, help='日志输出目录')
     parser.add_argument('--no_log', action='store_true', help='禁用日志文件记录')
+    parser.add_argument('--no_save_images', action='store_true', help='禁用提取水印图片的保存')
     args = parser.parse_args()
 
     # 启用日志记录（写入 log 目录，文件名带时间戳）
@@ -211,11 +299,19 @@ def main():
             print(f"[跳过] 未找到变体 '{display_name}' 的检查点: {ckpt_path}")
             continue
         print(f"\n[评估] {display_name} (检查点: {ckpt_path})")
+        # 每个变体的图片输出目录（按关闭的模块命名）
+        variant_dir = os.path.join(args.output_dir, subdir)
         model = load_variant_model(ckpt_path, kwargs, device)
-        nc_results = evaluate_variant(model, dataset, device, args.num_samples)
+        nc_results = evaluate_variant(
+            model, dataset, device, args.num_samples,
+            variant_dir=variant_dir,
+            save_images=not args.no_save_images
+        )
         results[subdir] = nc_results
         for atk, nc in nc_results.items():
             print(f"  {atk}: {nc:.4f}")
+        if not args.no_save_images:
+            print(f"  提取水印图片已保存到: {variant_dir}/")
         del model
         if device.type == 'cuda':
             torch.cuda.empty_cache()

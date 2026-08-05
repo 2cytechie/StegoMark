@@ -43,20 +43,21 @@ def save_comparison(
         confidence: 置信度分数 (可选)
     """
     fig, axes = plt.subplots(2, 3, figsize=(18, 12))
-    
+    title_fontsize = 24  # 默认约12，2倍大小
+
     # 原始图像
     axes[0, 0].imshow(tensor_to_image(original_image))
-    axes[0, 0].set_title('Original Image')
+    axes[0, 0].set_title('Original Image', fontsize=title_fontsize)
     axes[0, 0].axis('off')
-    
+
     # 含水印图像
     axes[0, 1].imshow(tensor_to_image(watermarked_image))
     title = 'Watermarked Image'
     if metrics:
         title += f"\nPSNR: {metrics.get('psnr', 0):.2f} dB, SSIM: {metrics.get('ssim', 0):.4f}"
-    axes[0, 1].set_title(title)
+    axes[0, 1].set_title(title, fontsize=title_fontsize)
     axes[0, 1].axis('off')
-    
+
     # 残差图（显示嵌入差异）
     orig_img = tensor_to_image(original_image).astype(np.float32)
     wm_img = tensor_to_image(watermarked_image).astype(np.float32)
@@ -66,14 +67,14 @@ def save_comparison(
         residual = residual.mean(axis=2)
     residual = (residual - residual.min()) / (residual.max() - residual.min() + 1e-8)
     axes[0, 2].imshow(residual, cmap='hot')
-    axes[0, 2].set_title('Embedding Residual (Heatmap)')
+    axes[0, 2].set_title('Embedding Residual (Heatmap)', fontsize=title_fontsize)
     axes[0, 2].axis('off')
-    
+
     # 原始水印
     axes[1, 0].imshow(tensor_to_image(original_watermark))
-    axes[1, 0].set_title('Original Watermark')
+    axes[1, 0].set_title('Original Watermark', fontsize=title_fontsize)
     axes[1, 0].axis('off')
-    
+
     # 提取的水印
     axes[1, 1].imshow(tensor_to_image(extracted_watermark))
     title = 'Extracted Watermark'
@@ -81,15 +82,15 @@ def save_comparison(
         nc = metrics.get('nc', 0)
         ber = metrics.get('ber', 0)
         wm_ssim = metrics.get('wm_ssim')
-        
+
         title += f"\nNC: {nc:.4f}, BER: {ber:.4f}"
         if wm_ssim is not None:
             title += f", SSIM: {wm_ssim:.4f}"
     if confidence is not None:
         title += f"\nConfidence: {confidence:.4f}"
-    axes[1, 1].set_title(title)
+    axes[1, 1].set_title(title, fontsize=title_fontsize)
     axes[1, 1].axis('off')
-    
+
     # 水印差异图
     orig_wm = tensor_to_image(original_watermark).astype(np.float32)
     ext_wm = tensor_to_image(extracted_watermark).astype(np.float32)
@@ -101,10 +102,11 @@ def save_comparison(
     wm_diff = np.abs(orig_wm - ext_wm)
     wm_diff = (wm_diff - wm_diff.min()) / (wm_diff.max() - wm_diff.min() + 1e-8)
     im = axes[1, 2].imshow(wm_diff, cmap='viridis', vmin=0, vmax=1)
-    axes[1, 2].set_title('Watermark Difference Map')
+    axes[1, 2].set_title('Watermark Difference Map', fontsize=title_fontsize)
     axes[1, 2].axis('off')
-    plt.colorbar(im, ax=axes[1, 2], fraction=0.046, pad=0.04)
-    
+    cbar = plt.colorbar(im, ax=axes[1, 2], fraction=0.046, pad=0.04)
+    cbar.ax.tick_params(labelsize=20)  # colorbar刻度字体也放大2倍（默认约10）
+
     plt.tight_layout()
     plt.savefig(save_path, dpi=150, bbox_inches='tight')
     plt.close()

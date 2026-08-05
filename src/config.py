@@ -18,7 +18,7 @@ class Config:
     num_workers: int = 4  # 数据加载器线程数
 
     # demo参数
-    demo_model_path: str = "checkpoints/best.pth"
+    demo_model_path: str = "checkpoints/full/best.pth"
     
     # 输出路径
     checkpoint_dir: str = "checkpoints"
@@ -41,7 +41,7 @@ class Config:
     
     # 训练参数
     batch_size: int = 32
-    num_epochs: int = 200
+    num_epochs: int = 110
     learning_rate: float = 4e-4      # 开方缩放：1e-4 * sqrt(32/2) = 4e-4
     lr_min: float = 4e-5            # 余弦退火最低学习率（同步缩放）
     lr_cycle_length: int = 100      # 100 epoch 一次温柔重启（补偿大batch下更新步数减少）
@@ -55,23 +55,24 @@ class Config:
     # 渐进式嵌入强度安排 (epoch: strength)
     embedding_strength_schedule: dict = None
     
-    # JND 网络正则化参数（不使用，让 JND 自然学习）
-    lambda_jnd: float = 0.0
+    # JND 网络正则化参数（启用，限制 JND 在平滑区域过度激活以保护结构）
+    lambda_jnd: float = 0.5
     jnd_target_mean: float = 0.3
-    
+
     # DFT参数
     dft_radius_min: float = 0.1     # DFT 嵌入半径最小值 (归一化 0-1)
     dft_radius_max: float = 0.5     # DFT 嵌入半径最大值 (归一化 0-1)
-    
+
     # 损失权重
-    lambda_image: float = 1.0       # 图像失真损失
+    lambda_image: float = 2.0       # 图像失真损失（提高保真度，对抗水印相关损失）
     lambda_watermark: float = 1.0   # 水印提取损失
     lambda_sync: float = 0.5        # 同步损失
     lambda_confidence: float = 0.3  # 置信度损失
-    lambda_perceptual: float = 0.0  # 感知损失（暂时关闭，减少训练复杂度）
+    lambda_perceptual: float = 0.1  # 感知损失（启用，直接约束 VGG 特征结构）
     lambda_stn: float = 0.01        # STN 对齐损失
     lambda_ecc: float = 0.2         # ECC 引导损失
-    use_perceptual: bool = False    # 关闭感知损失（VGG 开销大，先验证基础框架）
+    lambda_ssim: float = 0.5        # SSIM 损失（直接优化结构相似性，弥补 MSE 不感知结构的问题）
+    use_perceptual: bool = True     # 启用感知损失（VGG 结构约束）
     
     # DWT参数
     dwt_wavelet: str = "haar"       # 小波基
@@ -95,8 +96,8 @@ class Config:
             # 按 num_epochs=200 等比例缩放原 schedule（原 80 epoch）
             self.embedding_strength_schedule = {
                 0:   0.04,   # 低强度打基础 (75 epochs，原 0-30)
-                75:  0.05,   # 中等强度 (50 epochs，原 30-55)
-                125: 0.06,   # 目标强度 (75 epochs，原 55-80)
+                35:  0.05,   # 中等强度 (50 epochs，原 30-55)
+                75: 0.06,   # 目标强度 (75 epochs，原 55-80)
             }
 
 

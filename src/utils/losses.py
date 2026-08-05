@@ -93,14 +93,14 @@ class STNAlignmentLoss(nn.Module):
 
 class ECCGuidanceLoss(nn.Module):
     """ECC 引导损失 - 对关键位给予更高权重"""
-    
+
     def __init__(self):
         super(ECCGuidanceLoss, self).__init__()
-        
+
     def forward(self, pred, target, mask=None):
         if mask is None:
             return F.mse_loss(pred, target)
-        
+
         # mask 中 1 表示 ECC 位，0 表示普通位（或根据需要调整权重）
         # 这里让 ECC 位的损失权重更高
         weights = 1.0 + mask * 4.0  # ECC 位权重为 5.0，普通位为 1.0
@@ -108,9 +108,63 @@ class ECCGuidanceLoss(nn.Module):
         return torch.mean(loss)
 
 
+def _gaussian_window(window_size=11, sigma=1.5, channels=3):
+    """生成 2D 高斯窗口用于 SSIM 计算"""
+    coords = torch.arange(window_size, dtype=torch.float32) - window_size // 2
+    g = torch.exp(-(coords ** 2) / (2 * sigma ** 2))
+    g = g / g.sum()
+    w2d = g.unsqueeze(1) @ g.unsqueeze(0)
+    w2d = w2d.unsqueeze(0).unsqueeze(0).expand(channels, 1, window_size, window_size).contiguous()
+    return w2d
+
+
+def _ssim_torch(pred, target, max_val=1.0, window_size=11):
+    """
+    可微 SSIM 计算（支持反向传播），基于高斯窗口。
+    输入: pred/target (B, C, H, W), 范围 [0, max_val]
+    返回: SSIM 标量 (0~1)
+    """
+    C = pred.shape[1]
+    kernel = _gaussian_window(window_size, channels=C).to(pred.device).type_as(pred)
+    pad = window_size // 2
+
+    mu1 = F.conv2d(pred, kernel, padding=pad, groups=C)
+    mu2 = F.conv2d(target, kernel, padding=pad, groups=C)
+    mu1_sq = mu1 ** 2
+    mu2_sq = mu2 ** 2
+    mu1_mu2 = mu1 * mu2
+
+    sigma1_sq = F.conv2d(pred * pred, kernel, padding=pad, groups=C) - mu1_sq
+    sigma2_sq = F.conv2d(target * target, kernel, padding=pad, groups=C) - mu2_sq
+    sigma12 = F.conv2d(pred * target, kernel, padding=pad, groups=C) - mu1_mu2
+
+    C1 = (0.01 * max_val) ** 2
+    C2 = (0.03 * max_val) ** 2
+
+    ssim_map = ((2 * mu1_mu2 + C1) * (2 * sigma12 + C2)) / \
+               ((mu1_sq + mu2_sq + C1) * (sigma1_sq + sigma2_sq + C2))
+    return ssim_map.mean()
+
+
+class SSIMLoss(nn.Module):
+    """SSIM 损失 = 1 - SSIM，可直接参与反向传播"""
+
+    def __init__(self, max_val=1.0, window_size=11):
+        super(SSIMLoss, self).__init__()
+        self.max_val = max_val
+        self.window_size = window_size
+
+    def forward(self, pred, target):
+        # 输入截断到 [0, max_val]，避免数值越界
+        pred = torch.clamp(pred, 0.0, self.max_val)
+        target = torch.clamp(target, 0.0, self.max_val)
+        ssim_val = _ssim_torch(pred, target, max_val=self.max_val, window_size=self.window_size)
+        return 1.0 - ssim_val
+
+
 class WatermarkLoss(nn.Module):
     """水印系统综合损失函数"""
-    
+
     def __init__(
         self,
         lambda_image=1.0,
@@ -121,11 +175,12 @@ class WatermarkLoss(nn.Module):
         lambda_stn=0.01,
         lambda_ecc=0.5,
         lambda_jnd=0.5,
+        lambda_ssim=0.5,
         jnd_target_mean=0.3,
         use_perceptual=True
     ):
         super(WatermarkLoss, self).__init__()
-        
+
         self.lambda_image = lambda_image
         self.lambda_watermark = lambda_watermark
         self.lambda_sync = lambda_sync
@@ -134,18 +189,22 @@ class WatermarkLoss(nn.Module):
         self.lambda_stn = lambda_stn
         self.lambda_ecc = lambda_ecc
         self.lambda_jnd = lambda_jnd
+        self.lambda_ssim = lambda_ssim
         self.jnd_target_mean = jnd_target_mean
         self.use_perceptual = use_perceptual
-        
+
         # MSE损失
         self.mse_loss = nn.MSELoss()
-        
+
+        # SSIM 损失（直接优化结构相似性）
+        self.ssim_loss = SSIMLoss(max_val=1.0, window_size=11)
+
         # STN对齐损失
         self.stn_loss = STNAlignmentLoss()
-        
+
         # ECC引导损失
         self.ecc_loss = ECCGuidanceLoss()
-        
+
         # 感知损失
         if use_perceptual:
             self.perceptual_loss = PerceptualLoss()
@@ -240,7 +299,14 @@ class WatermarkLoss(nn.Module):
             loss_dict['jnd_mean'] = mean_activation.item()
         else:
             loss_jnd = 0.0
-        
+
+        # 9. SSIM 损失 —— 直接优化结构相似性，弥补 MSE 不感知结构的问题
+        if self.lambda_ssim > 0:
+            loss_ssim = self.ssim_loss(watermarked_image, original_image)
+            loss_dict['ssim'] = loss_ssim.item()
+        else:
+            loss_ssim = 0.0
+
         # 总损失
         total_loss = (
             self.lambda_image * loss_image +
@@ -250,11 +316,12 @@ class WatermarkLoss(nn.Module):
             self.lambda_perceptual * loss_perceptual +
             self.lambda_stn * loss_stn +
             self.lambda_ecc * loss_ecc +
-            self.lambda_jnd * loss_jnd
+            self.lambda_jnd * loss_jnd +
+            self.lambda_ssim * loss_ssim
         )
-        
+
         loss_dict['total'] = total_loss.item()
-        
+
         return total_loss, loss_dict
 
 

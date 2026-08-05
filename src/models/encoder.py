@@ -323,8 +323,8 @@ class WatermarkEncoder(nn.Module):
             radius_mask = (radius >= config.dft_radius_min) & (radius <= config.dft_radius_max)
             radius_mask = radius_mask.float().unsqueeze(0).unsqueeze(0)
 
-            # 合并 FFT 幅度特征，嵌入强度与 embedding_base_strength 保持比例
-            mag_merged = mag + jnd_fft * radius_mask * (config.embedding_base_strength * 5) * (mag_embedded - mag)
+            # 合并 FFT 幅度特征，嵌入强度与 DWT 分支保持一致（系数 1.0，避免中频结构被过度修改）
+            mag_merged = mag + jnd_fft * radius_mask * (config.embedding_base_strength * 1.0) * (mag_embedded - mag)
 
             # 逆 FFT 重构
             feat_fft_reconstructed = self.ifft(mag_merged, phase)
@@ -492,3 +492,4 @@ def test_encoder():
 
 if __name__ == "__main__":
     test_encoder()
+er()

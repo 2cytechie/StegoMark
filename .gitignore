@@ -2,3 +2,6 @@ data/*
 .trae/*
 log/
 __pycache__/
+
+checkpoints/*
+outputs/ablation/

@@ -54,7 +54,7 @@ def pad_to_multiple(tensor, multiple=64, mode='reflect'):
 def crop_to_original(tensor, original_size):
     """
     将填充后的张量裁剪回原始尺寸
-    
+
     输入:
         tensor: (B, C, H_padded, W_padded)
         original_size: (H, W)
@@ -63,6 +63,30 @@ def crop_to_original(tensor, original_size):
     """
     h, w = original_size
     return tensor[:, :, :h, :w]
+
+
+def stretch_attack(x, mode='vertical', scale_range=(0.8, 1.2)):
+    """
+    拉伸攻击：对图像进行非等比缩放后还原到原始尺寸，模拟纵横比失真。
+
+    输入:
+        x: (B, C, H, W)
+        mode: 'vertical'=垂直拉伸(改变高度), 'horizontal'=水平拉伸(改变宽度)
+        scale_range: 拉伸比例随机采样范围
+    返回:
+        还原到原始 (H, W) 的攻击后图像
+    """
+    b, c, h, w = x.shape
+    scale = random.uniform(*scale_range)
+    if mode == 'vertical':
+        new_h = max(1, int(h * scale))
+        stretched = F.interpolate(x, size=(new_h, w), mode='bilinear', align_corners=False)
+    else:
+        new_w = max(1, int(w * scale))
+        stretched = F.interpolate(x, size=(h, new_w), mode='bilinear', align_corners=False)
+    # 还原到原始尺寸，使解码器 unfold 仍能完整覆盖
+    restored = F.interpolate(stretched, size=(h, w), mode='bilinear', align_corners=False)
+    return torch.clamp(restored, 0, 1)
 
 
 def demo_embed_extract(dataset, checkpoint_path=None):
@@ -262,6 +286,8 @@ def demo_robustness(data_loader, checkpoint_path=None):
         'JPEG压缩': attack_sim.jpeg_compression,
         '随机裁剪': attack_sim.random_crop_resize,
         '旋转': attack_sim.random_rotate,
+        '垂直拉伸': lambda x: stretch_attack(x, mode='vertical'),
+        '水平拉伸': lambda x: stretch_attack(x, mode='horizontal'),
     }
     
     print("\n攻击类型          PSNR(dB)    NC        WM-SSIM")
@@ -323,7 +349,9 @@ def demo_robustness(data_loader, checkpoint_path=None):
             '高斯噪声': 'gaussian_noise',
             'JPEG压缩': 'jpeg_compression',
             '随机裁剪': 'random_crop',
-            '旋转': 'rotation'
+            '旋转': 'rotation',
+            '垂直拉伸': 'vertical_stretch',
+            '水平拉伸': 'horizontal_stretch'
         }
         filename = attack_name_map.get(name, name)
         comparison_path = os.path.join(output_dir, f'robustness_{filename}.png')

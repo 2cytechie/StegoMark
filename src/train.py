@@ -51,6 +51,7 @@ class Trainer:
             lambda_stn=args.lambda_stn,
             lambda_ecc=args.lambda_ecc,
             lambda_jnd=args.lambda_jnd,
+            lambda_ssim=args.lambda_ssim,
             jnd_target_mean=args.jnd_target_mean,
             use_perceptual=args.use_perceptual
         ).to(self.device)
@@ -77,9 +78,10 @@ class Trainer:
         self.train_metrics = MetricsTracker()
         self.val_metrics = MetricsTracker()
         
-        # 最佳模型
+        # 最佳模型（按 NC×SSIM 综合指标选择，兼顾水印鲁棒性与图像保真度）
         self.best_psnr = 0.0
         self.best_nc = 0.0
+        self.best_score = 0.0
         
         # 加载检查点
         self.start_epoch = 0
@@ -142,6 +144,7 @@ class Trainer:
         self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
         self.start_epoch = checkpoint['epoch'] + 1
         self.best_psnr = checkpoint.get('best_psnr', 0.0)
+        self.best_score = checkpoint.get('best_score', 0.0)
         print(f"从epoch {self.start_epoch}继续训练")
     
     def _save_checkpoint(self, epoch, is_best=False):
@@ -152,6 +155,7 @@ class Trainer:
             'optimizer_state_dict': self.optimizer.state_dict(),
             'scheduler_state_dict': self.scheduler.state_dict(),
             'best_psnr': self.best_psnr,
+            'best_score': self.best_score,
             'embedding_strength': config.embedding_base_strength,
             'args': self.args
         }
@@ -164,7 +168,7 @@ class Trainer:
         if is_best:
             best_path = os.path.join(self.exp_dir, 'best.pth')
             torch.save(checkpoint, best_path)
-            print(f"保存最佳模型 (PSNR: {self.best_psnr:.2f})")
+            print(f"保存最佳模型 (Score=NC×SSIM: {self.best_score:.4f})")
 
         # 定期保存
         if (epoch + 1) % self.args.save_interval == 0:
@@ -346,9 +350,12 @@ class Trainer:
             # 学习率调整
             self.scheduler.step()
             
-            # 保存最佳模型
-            is_best = val_metrics['nc'] > self.best_nc
+            # 保存最佳模型：按 NC×SSIM 综合评分选择
+            # 该指标同时鼓励水印鲁棒性(NC)与图像结构保真度(SSIM)
+            current_score = val_metrics['nc'] * val_metrics['ssim']
+            is_best = current_score > self.best_score
             if is_best:
+                self.best_score = current_score
                 self.best_nc = val_metrics['nc']
                 self.best_psnr = val_metrics['psnr']
             
@@ -360,7 +367,8 @@ class Trainer:
                 print(f"\n达到目标性能！PSNR: {val_metrics['psnr']:.2f} >= {config.psnr_threshold}, "
                       f"NC: {val_metrics['nc']:.4f} >= {config.nc_threshold}")
         
-        print(f"\n训练完成！最佳PSNR: {self.best_psnr:.2f} dB")
+        print(f"\n训练完成！最佳综合评分 (NC×SSIM): {self.best_score:.4f}, "
+              f"对应 PSNR: {self.best_psnr:.2f} dB")
 
 
 def parse_args():
@@ -390,6 +398,7 @@ def parse_args():
     parser.add_argument('--lambda_stn', type=float, default=config.lambda_stn)
     parser.add_argument('--lambda_ecc', type=float, default=config.lambda_ecc)
     parser.add_argument('--lambda_jnd', type=float, default=config.lambda_jnd)
+    parser.add_argument('--lambda_ssim', type=float, default=config.lambda_ssim)
     parser.add_argument('--jnd_target_mean', type=float, default=config.jnd_target_mean)
     parser.add_argument('--use_perceptual', action='store_true', default=config.use_perceptual)
 

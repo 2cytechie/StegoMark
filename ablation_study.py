@@ -91,7 +91,7 @@ def resolve_device():
 
 def load_variant_model(ckpt_path, variant_kwargs, device):
     """加载变体模型（使用 strict=False 容错，适配禁用模块后的检查点）"""
-    checkpoint = torch.load(ckpt_path, map_location=device)
+    checkpoint = torch.load(ckpt_path, map_location=device, weights_only=False)
     args = checkpoint.get('args', None)
     hidden_dim = getattr(args, 'hidden_dim', config.hidden_dim) if args else config.hidden_dim
 

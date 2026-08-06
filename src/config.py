@@ -51,7 +51,7 @@ class Config:
     use_multiscale_decoder: bool = True  # 是否使用多尺度解码器
     
     # 嵌入强度控制（核心参数）
-    embedding_base_strength: float = 0.06  # 最终目标强度
+    embedding_base_strength: float = 0.3  # 最终目标强度
     # 渐进式嵌入强度安排 (epoch: strength)
     embedding_strength_schedule: dict = None
     
@@ -93,11 +93,13 @@ class Config:
         os.makedirs(self.output_dir, exist_ok=True)
         os.makedirs(self.log_dir, exist_ok=True)
         if self.embedding_strength_schedule is None:
-            # 按 num_epochs=200 等比例缩放原 schedule（原 80 epoch）
+            # 渐进式嵌入强度 schedule —— 让强度从 0.08 平滑增长到 0.3 目标值
+            # 修复原 schedule 上限过低（0.06）导致水印信号弱、BER 偏高的问题
             self.embedding_strength_schedule = {
-                0:   0.04,   # 低强度打基础 (75 epochs，原 0-30)
-                35:  0.05,   # 中等强度 (50 epochs，原 30-55)
-                75: 0.06,   # 目标强度 (75 epochs，原 55-80)
+                0:   0.08,   # 起步强度（比原 0.04 翻倍，立即改善 BER）
+                20:  0.15,   # 中等强度，加速水印学习
+                50:  0.25,   # 接近目标强度
+                80:  0.30,   # 达到 embedding_base_strength 目标
             }
 
 

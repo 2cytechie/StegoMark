@@ -492,4 +492,3 @@ def test_encoder():
 
 if __name__ == "__main__":
     test_encoder()
-er()

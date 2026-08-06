@@ -34,7 +34,7 @@ class WatermarkExtractor:
         if not os.path.exists(checkpoint_path):
             raise FileNotFoundError(f"检查点不存在: {checkpoint_path}")
         
-        checkpoint = torch.load(checkpoint_path, map_location=self.device)
+        checkpoint = torch.load(checkpoint_path, map_location=self.device, weights_only=False)
         args = checkpoint.get('args', None)
         self.checkpoint_epoch = checkpoint.get('epoch', -1) + 1  # 保存训练次数
         self.checkpoint_args = args

@@ -64,8 +64,8 @@ class Config:
     dft_radius_max: float = 0.5     # DFT 嵌入半径最大值 (归一化 0-1)
 
     # 损失权重
-    lambda_image: float = 2.0       # 图像失真损失（提高保真度，对抗水印相关损失）
-    lambda_watermark: float = 1.0   # 水印提取损失
+    lambda_image: float = 1.0       # 图像失真损失（降低权重，避免 PSNR 虚高、水印信号过弱）
+    lambda_watermark: float = 2.0   # 水印提取损失（提升权重，强化水印学习）
     lambda_sync: float = 0.5        # 同步损失
     lambda_confidence: float = 0.3  # 置信度损失
     lambda_perceptual: float = 0.1  # 感知损失（启用，直接约束 VGG 特征结构）

@@ -290,11 +290,12 @@ class WatermarkLoss(nn.Module):
         loss_ecc = self.ecc_loss(extracted_watermark, original_watermark, ecc_mask)
         loss_dict['ecc'] = loss_ecc.item()
         
-        # 8. JND 稀疏性正则化 —— 惩罚过度饱和的 JND 掩膜
+        # 8. JND 正则化 —— 双向惩罚，防止 JND 网络通过缩小输出"偷懒"
         if jnd_mask is not None:
-            # 只惩罚超过目标均值的部分（ReLU），低于目标不惩罚
+            # 双向惩罚：偏离目标均值（无论过大或过小）都会产生 loss
+            # 修复原单向 ReLU 导致 JND 输出持续衰减、水印信号过弱的问题
             mean_activation = jnd_mask.mean()
-            loss_jnd = F.relu(mean_activation - self.jnd_target_mean)
+            loss_jnd = (mean_activation - self.jnd_target_mean).abs()
             loss_dict['jnd'] = loss_jnd.item()
             loss_dict['jnd_mean'] = mean_activation.item()
         else:
